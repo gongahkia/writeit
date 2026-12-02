@@ -94,6 +94,7 @@ In **Settings → Cleanup → PDF review skills**, enable Socratic Tutor or the 
 - **Learn this.** Select or circle text and choose **Skills → Learn this** before starting a comment. The tutor asks one question at a time. Write on the PDF or type an answer, check its transcription, and choose **Submit Answer**. Pause to return to document review. Resume the saved session from **Skills** on the same PDF revision. The session and unfinished answer are stored with the encrypted PDF review.
 - **Discernment Nudge.** Choose it under **Skills** to get short questions about facts, assumptions, or gaps worth checking in the marked passage or accompanying note.
 - **Reader Check.** Optionally describe the intended audience. WriteIt predicts likely reader questions, then uses a fresh request to check whether the passage answers them. Both reader tools return proposed marks you can accept, edit, or dismiss.
+- **PDF Visual QA.** Give your agent the [bundled skill](sdk/skills/pdf-visual-qa/SKILL.md) to inspect a rendered PDF and return layout findings as `agent-marks.json`. The renderer runs locally and the SDK maps findings back onto the exact PDF revision.
 
 The tutoring and reader workflows draw on [Jane Street's Socratic Tutor](https://github.com/janestreet/agent_skills/blob/master/socratic-tutor/SKILL.md), [Anthropic's Discernment Nudge](https://github.com/anthropics/skills/blob/main/skills/discernment-nudge/SKILL.md), and [Reader Testing](https://github.com/anthropics/skills/blob/main/skills/doc-coauthoring/SKILL.md#stage-3-reader-testing).
 

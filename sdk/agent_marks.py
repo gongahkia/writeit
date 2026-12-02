@@ -39,7 +39,15 @@ def proposal(page, target, text, *, strokes=(), annotation_id=None):
     return mark
 
 
-def write_agent_marks(pdf, proposals, output="agent-marks.json"):
+def pdf_sha256(pdf):
+    digest = hashlib.sha256()
+    with Path(pdf).open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def write_agent_marks(pdf, proposals, output="agent-marks.json", *, expected_pdf_sha256=None):
     """Write an importable file and return its path. WriteIt checks page geometry."""
     pdf, output = Path(pdf), Path(output)
     proposals = list(proposals)
@@ -48,11 +56,10 @@ def write_agent_marks(pdf, proposals, output="agent-marks.json"):
         raise ValueError("provide 1–100 proposals with unique UUIDs")
     if output.suffix.lower() != ".json" or output.resolve() == pdf.resolve():
         raise ValueError("choose a .json output separate from the PDF")
-    digest = hashlib.sha256()
-    with pdf.open("rb") as source:
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(chunk)
-    payload = {"version": 1, "pdfSHA256": digest.hexdigest(), "proposals": proposals}
+    fingerprint = pdf_sha256(pdf)
+    if expected_pdf_sha256 is not None and fingerprint != expected_pdf_sha256:
+        raise ValueError("the PDF changed since it was rendered")
+    payload = {"version": 1, "pdfSHA256": fingerprint, "proposals": proposals}
     data = (json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf8")
     if len(data) > 2 * 1024 * 1024:
         # Use compact JSON for large vector paths before enforcing the import limit.

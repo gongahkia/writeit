@@ -2,6 +2,8 @@
 
 An agent can propose handwritten comments on a PDF with the standard-library Python CLI or module. Open the same PDF in WriteIt and choose **Import → Agent Marks…**. The PDF review window previews the proposed marks in purple. Accept, edit and accept, or dismiss each suggestion. Accepted notes appear in Feedback and export as plain text with `author: "agent"` in `feedback.json`.
 
+For a layout pass, use the bundled [PDF Visual QA skill](skills/pdf-visual-qa/SKILL.md). Its macOS renderer creates page images locally, and its Python helper turns observed defects into proposed marks. The reviewed PDF and its render manifest stay paired by SHA-256.
+
 ## Create a handwritten note
 
 ```sh
