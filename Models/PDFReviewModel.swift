@@ -37,9 +37,13 @@ struct PDFReviewComment: Codable, Identifiable {
 
   var canSave: Bool { !hasUnreadInk && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
   var isAgentAuthored: Bool { agentInk != nil }
+  var hasVerification: Bool { reviewerVerifiedRevision != nil || reviewerVerified == true }
 
   var verificationRevision: String? {
-    reviewerVerifiedRevision ?? (reviewerVerified == true ? originalRevision ?? passage.anchors.first?.revision : nil)
+    if let reviewerVerifiedRevision { return reviewerVerifiedRevision }
+    // The old Boolean only identifies a revision when the comment has never been carried forward.
+    guard reviewerVerified == true, originalRevision == nil else { return nil }
+    return passage.anchors.first?.revision
   }
 
   func hasUnresolvedTarget(in revision: String?) -> Bool {
@@ -400,7 +404,7 @@ final class PDFReviewModel: ObservableObject {
     for comment in comments where matches(comment) {
       let state = comment.reviewState(in: revision)
       if comment.hasUnresolvedTarget(in: revision) || (state != .verified &&
-        (comment.agentReply != nil || comment.verificationRevision != nil)) {
+        (comment.agentReply != nil || comment.hasVerification)) {
         queue.needsReview.append(comment)
       } else {
         queue.otherFeedback.append(comment)
@@ -830,6 +834,7 @@ final class PDFReviewModel: ObservableObject {
   private func reattach(_ source: PDFReviewComment, in document: PDFDocument, revision: String,
                         from previousRevision: String) -> PDFReviewComment {
     var comment = source
+    comment.reviewerVerifiedRevision = source.verificationRevision
     comment.originalRevision = source.originalRevision ?? source.passage.anchors.first?.revision
     comment.carriedFromRevision = previousRevision
     comment.ink = []
@@ -863,6 +868,8 @@ final class PDFReviewModel: ObservableObject {
       if state != .open { lines.append("Status: \(state.title)") }
       if let verified = comment.verificationRevision, verified != revision {
         lines.append("Verified on previous PDF SHA-256: \(verified)")
+      } else if comment.hasVerification && comment.verificationRevision == nil {
+        lines.append("Previous verification needs recheck.")
       }
       if let note = comment.agentReply?.note, !note.isEmpty { lines.append("Agent note: \(note)") }
       for anchor in comment.passage.anchors {
@@ -1024,7 +1031,7 @@ final class PDFReviewModel: ObservableObject {
 
   func reopenComment(_ id: UUID) {
     guard let index = comments.firstIndex(where: { $0.id == id }),
-      comments[index].reviewState(in: revision) != .open || comments[index].verificationRevision != nil else { return }
+      comments[index].reviewState(in: revision) != .open || comments[index].hasVerification else { return }
     mutate {
       comments[index].reviewerVerified = nil
       comments[index].reviewerVerifiedRevision = nil

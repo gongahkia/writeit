@@ -533,6 +533,16 @@ struct PDFReviewTests {
     #expect(reopened.feedbackText()?.contains("Verified on previous PDF SHA-256: \(resultRevision)") == true)
     reopened.verifyComment(id)
     #expect(reopened.comments.first?.verificationRevision == resultRevision)
+
+    let archive = try #require(try store.load(revision: resultRevision))
+    var legacy = archive.snapshot
+    legacy.comments[0].reviewerVerified = true
+    legacy.comments[0].reviewerVerifiedRevision = nil
+    _ = try store.save(legacy, revision: resultRevision, replacing: archive.generation)
+    reopened.open(updated)
+    #expect(reopened.comments.first?.verificationRevision == nil)
+    #expect(reopened.reviewQueue().attentionIDs == [id])
+    #expect(reopened.feedbackText()?.contains("Previous verification needs recheck.") == true)
   }
 
   @Test("Agent marks are recovered locally, reviewed individually, and exported as text")

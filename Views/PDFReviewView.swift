@@ -417,7 +417,7 @@ private struct PDFReviewFeedbackRow: View {
         .buttonStyle(.plain)
         .help("Select this feedback and show its target")
         Menu {
-          if state != .open || comment.verificationRevision != nil {
+          if state != .open || comment.hasVerification {
             Button("Reopen Feedback", action: { review.reopenComment(comment.id) })
           }
           Divider()
@@ -434,6 +434,8 @@ private struct PDFReviewFeedbackRow: View {
         .foregroundStyle(state == .verified ? Color.green : Color.secondary)
       if let verified = comment.verificationRevision, verified != review.revision {
         Text("Verified on previous revision").font(.caption).foregroundStyle(.secondary)
+      } else if comment.hasVerification && comment.verificationRevision == nil {
+        Text("Previous verification needs recheck").font(.caption).foregroundStyle(.secondary)
       }
       if let note = comment.agentReply?.note, !note.isEmpty {
         Text("Agent · \(note)").font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
