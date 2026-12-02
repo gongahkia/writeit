@@ -72,6 +72,12 @@ final class Preferences: ObservableObject {
     didSet { defaults.set(aiBaseURL, forKey: Key.aiBaseURL.rawValue) }
   }
   @Published var aiModel: String { didSet { defaults.set(aiModel, forKey: Key.aiModel.rawValue) } }
+  @Published var pdfSocraticTutorEnabled: Bool {
+    didSet { defaults.set(pdfSocraticTutorEnabled, forKey: Key.pdfSocraticTutorEnabled.rawValue) }
+  }
+  @Published var pdfReaderToolsEnabled: Bool {
+    didSet { defaults.set(pdfReaderToolsEnabled, forKey: Key.pdfReaderToolsEnabled.rawValue) }
+  }
   @Published var aiDiagramFallbackEnabled: Bool {
     didSet { defaults.set(aiDiagramFallbackEnabled, forKey: Key.aiDiagramFallbackEnabled.rawValue) }
   }
@@ -159,6 +165,8 @@ final class Preferences: ObservableObject {
     aiEnabled = defaults.bool(forKey: Key.aiEnabled.rawValue)
     aiBaseURL = defaults.string(forKey: Key.aiBaseURL.rawValue) ?? Self.defaultAIBaseURL
     aiModel = defaults.string(forKey: Key.aiModel.rawValue) ?? Self.defaultAIModel
+    pdfSocraticTutorEnabled = defaults.bool(forKey: Key.pdfSocraticTutorEnabled.rawValue)
+    pdfReaderToolsEnabled = defaults.bool(forKey: Key.pdfReaderToolsEnabled.rawValue)
     aiDiagramFallbackEnabled = defaults.bool(forKey: Key.aiDiagramFallbackEnabled.rawValue)
     aiDiagramConsent = aiDiagramConsentResult.value
     aiDiagramOutputFormat = aiDiagramOutputFormatResult.value
@@ -218,6 +226,8 @@ final class Preferences: ObservableObject {
     case aiEnabled
     case aiBaseURL
     case aiModel
+    case pdfSocraticTutorEnabled
+    case pdfReaderToolsEnabled
     case aiDiagramFallbackEnabled
     case aiDiagramConsent
     case aiDiagramOutputFormat
@@ -242,6 +252,8 @@ final class Preferences: ObservableObject {
       Key.aiEnabled.rawValue: false,
       Key.aiBaseURL.rawValue: defaultAIBaseURL,
       Key.aiModel.rawValue: defaultAIModel,
+      Key.pdfSocraticTutorEnabled.rawValue: false,
+      Key.pdfReaderToolsEnabled.rawValue: false,
       Key.aiDiagramFallbackEnabled.rawValue: false,
       Key.launchAtLogin.rawValue: false,
       Key.penUpDelay.rawValue: 1.2,

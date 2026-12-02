@@ -87,6 +87,16 @@ The sidebar brings agent suggestions, unresolved anchors, and feedback that need
 
 An agent can use the [agent handwriting SDK](sdk/README.md) to propose a note with text and optional pen strokes. Open the same PDF, choose **Import → Agent Marks…**, then accept, edit and accept, or dismiss each suggestion. Exported feedback includes the text and agent attribution for accepted notes.
 
+### Optional PDF skills
+
+In **Settings → Cleanup → PDF review skills**, enable Socratic Tutor or the reader tools. They use the configured OpenAI-compatible chat completions URL and model independently of the AI cleanup toggle. A loopback endpoint can run without an API key. Hosted endpoints use the key saved above. A request sends the selected passage and any submitted answer or confirmed note. OCR runs on the Mac, and PDF pages and raw ink stay local to WriteIt.
+
+- **Learn this.** Select or circle text and choose **Skills → Learn this** before starting a comment. The tutor asks one question at a time. Write on the PDF or type an answer, check its transcription, and choose **Submit Answer**. Pause to return to document review. Resume the saved session from **Skills** on the same PDF revision. The session and unfinished answer are stored with the encrypted PDF review.
+- **Discernment Nudge.** Choose it under **Skills** to get short questions about facts, assumptions, or gaps worth checking in the marked passage or accompanying note.
+- **Reader Check.** Optionally describe the intended audience. WriteIt predicts likely reader questions, then uses a fresh request to check whether the passage answers them. Both reader tools return proposed marks you can accept, edit, or dismiss.
+
+The tutoring and reader workflows draw on [Jane Street's Socratic Tutor](https://github.com/janestreet/agent_skills/blob/master/socratic-tutor/SKILL.md), [Anthropic's Discernment Nudge](https://github.com/anthropics/skills/blob/main/skills/discernment-nudge/SKILL.md), and [Reader Testing](https://github.com/anthropics/skills/blob/main/skills/doc-coauthoring/SKILL.md#stage-3-reader-testing).
+
 WriteIt saves drafts, ink, and feedback status in encrypted local storage. Reopen the same PDF revision to recover its review. Project exports contain note text, PDF fingerprints, annotation IDs, and target context. Use **Privacy → Delete local data → PDF reviews** to remove the app’s saved reviews.
 
 HTML and PowerPoint review are tracked in the [annotation backlog](TODO.md).

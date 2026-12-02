@@ -10,10 +10,20 @@ protocol AICleanupRequesting: Sendable {
 }
 
 struct AICleanupURLSession: AICleanupRequesting {
+  var rejectsRedirects = false
+
   func data(for request: URLRequest) async throws -> AICleanupHTTPResponse {
-    let (data, response) = try await URLSession.shared.data(for: request)
+    let delegate = rejectsRedirects ? RejectAIRedirects() : nil
+    let (data, response) = try await URLSession.shared.data(for: request, delegate: delegate)
     guard let response = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
     return AICleanupHTTPResponse(data: data, statusCode: response.statusCode)
+  }
+}
+
+private final class RejectAIRedirects: NSObject, URLSessionTaskDelegate {
+  func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                  newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+    completionHandler(nil)
   }
 }
 

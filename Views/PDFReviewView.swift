@@ -53,10 +53,10 @@ struct PDFReviewView: View {
         }
         .pickerStyle(.segmented)
         .fixedSize()
-        .disabled(review.isTranscribing)
+        .disabled(review.isTranscribing || review.isRunningAssistant)
 
         Button("Undo", systemImage: "arrow.uturn.backward", action: review.undo)
-          .disabled(!review.canUndo || review.isTranscribing)
+          .disabled(!review.canUndo || review.isTranscribing || review.isRunningAssistant)
           .help("Undo the last ink or annotation change")
 
         Toggle(isOn: $facingPages) { Label("Facing Pages", systemImage: "book") }
@@ -88,6 +88,20 @@ struct PDFReviewView: View {
     } message: {
       Text(exchangeError ?? "")
     }
+    .onAppear { if !preferences.pdfSocraticTutorEnabled { review.pauseTutor() } }
+    .onDisappear(perform: review.cancelAssistant)
+    .onChange(of: preferences.pdfSocraticTutorEnabled) { _, enabled in
+      if !enabled {
+        review.cancelAssistant()
+        review.pauseTutor()
+      }
+    }
+    .onChange(of: preferences.pdfReaderToolsEnabled) { _, enabled in
+      if !enabled && !review.isTutorOpen { review.cancelAssistant() }
+    }
+    .onChange(of: review.isTutorOpen) { _, isOpen in
+      if isOpen && !preferences.pdfSocraticTutorEnabled { review.pauseTutor() }
+    }
   }
 
   private var sidebar: some View {
@@ -114,6 +128,9 @@ struct PDFReviewView: View {
                 Button("Reload Saved Review…") { confirmsReload = true }
               }
             }
+            if preferences.pdfSocraticTutorEnabled || preferences.pdfReaderToolsEnabled {
+              PDFReviewSkillsPanel(review: review, preferences: preferences)
+            }
             if review.reanchor != nil {
               VStack(alignment: .leading, spacing: 8) {
                 Text("Replace the unresolved target").font(.headline)
@@ -126,6 +143,8 @@ struct PDFReviewView: View {
                   }
                 }
               }
+            } else if review.isTutorOpen && review.tutorSession?.current.phase == .complete {
+              EmptyView()
             } else if let draft = review.draft {
               PDFCommentEditor(review: review, draft: draft, preferences: preferences)
             } else if review.tool == .select, let selection = review.selection {
@@ -496,7 +515,8 @@ private struct PDFCommentEditor: View {
         Text(review.markHint ?? "Highlight more text, then choose Write.")
           .foregroundStyle(.secondary)
       } else if draft.ink.isEmpty {
-        Text("Write your comment directly on the PDF. You can continue on another page.")
+        Text(review.isTutorOpen ? "Write your answer on the PDF or type below." :
+          "Write your comment directly on the PDF. You can continue on another page.")
           .foregroundStyle(.secondary)
       }
 
@@ -520,23 +540,34 @@ private struct PDFCommentEditor: View {
           .foregroundStyle(.secondary).font(.callout)
       }
 
-      Text("Comment text").font(.headline)
+      Text(review.isTutorOpen ? "Your answer" : "Comment text").font(.headline)
       TextEditor(text: Binding(get: { review.draft?.text ?? "" }, set: { review.updateCommentText($0) }))
         .font(.body)
         .frame(minHeight: 74)
         .clipShape(.rect(cornerRadius: 6))
         .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(.quaternary).allowsHitTesting(false) }
-        .accessibilityLabel("Comment text")
+        .accessibilityLabel(review.isTutorOpen ? "Your answer" : "Comment text")
         .disabled(review.isTranscribing)
 
       HStack {
-        Button("Cancel", action: review.cancelComment)
-        Spacer()
-        Button("Add to Feedback", action: review.saveComment)
+        if review.isTutorOpen {
+          Button("Pause", action: review.pauseTutor)
+          Spacer()
+          Button("Submit Answer") {
+            Task { await review.submitTutorAnswer(connection: preferences.pdfAssistantConnection) }
+          }
           .buttonStyle(.borderedProminent)
-          .disabled(review.isTranscribing || !draft.canSave)
+          .disabled(review.isTranscribing || !draft.canSave || !PDFReviewModel.isValidAgentMarkText(draft.text))
+        } else {
+          Button("Cancel", action: review.cancelComment)
+          Spacer()
+          Button("Add to Feedback", action: review.saveComment)
+            .buttonStyle(.borderedProminent)
+            .disabled(review.isTranscribing || !draft.canSave)
+        }
       }
     }
+    .disabled(review.isRunningAssistant)
   }
 }
 
@@ -772,7 +803,7 @@ final class PDFReviewPageInkView: NSView {
       for item in annotation.ink where item.page == pageNumber { drawInk(item.stroke.points, in: pdfView) }
     }
     for mark in review.pendingAgentMarks {
-      if let anchor = mark.passage.anchors.first, anchor.page == pageNumber, anchor.revision == review.revision {
+      for anchor in mark.passage.anchors where anchor.page == pageNumber && anchor.revision == review.revision {
         drawAgentMark(mark, at: anchor, pending: true, in: pdfView)
       }
     }

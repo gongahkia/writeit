@@ -32,6 +32,7 @@ struct PDFReviewComment: Codable, Identifiable {
   var reviewerVerifiedRevision: String?
   var ink: [PDFReviewPageStroke] = []
   var agentInk: [[PDFReviewAgentInkPoint]]?
+  var tutorSessionID: UUID?
   var text = ""
   var hasUnreadInk = false
 
@@ -64,6 +65,14 @@ struct PDFReviewJump {
   let id = UUID()
   let page: Int
   let bounds: CGRect?
+}
+
+struct PDFTutorSession: Codable, Identifiable {
+  var id = UUID()
+  let passage: PDFReviewPassage
+  var answered: [PDFTutorExchange] = []
+  var current: PDFTutorReply
+  var pausedDraft: PDFReviewComment?
 }
 
 struct PDFReviewQueue {
@@ -271,16 +280,32 @@ final class PDFReviewModel: ObservableObject {
   @Published private(set) var canUndo = false
   @Published private(set) var jump: PDFReviewJump?
   @Published private(set) var focusedCommentID: UUID?
+  @Published private(set) var tutorSession: PDFTutorSession?
+  @Published private(set) var isRunningAssistant = false
+  @Published private(set) var assistantMessage: String?
   @Published private(set) var reanchor: PDFReviewReanchor?
 
   private let recognition: RecognitionService
   private let store: PDFReviewStore?
+  private let assistant: any PDFReviewAssisting
   private var anchorTool: PDFReviewTool = .circle
   private var undoStack: [PDFReviewSnapshot] = []
   private var generation: UUID?
   private var hasUnsavedChanges = false
   private var recognitionRequestID: UUID?
   private var importedAgentMarkIDs: Set<UUID> = []
+  private var assistantRequestID: UUID?
+  private var cancelAssistantRequest: (() -> Void)?
+
+  var isTutorOpen: Bool { draft?.tutorSessionID != nil }
+
+  var skillPassage: PDFReviewPassage? {
+    if let draft { return draft.passage }
+    if tool == .select, let selection { return selection }
+    return comments.first { $0.id == focusedCommentID && !$0.hasUnresolvedTarget(in: revision) }?.passage
+  }
+
+  var hasSkillPassage: Bool { skillPassage?.quote.isEmpty == false }
 
   var availableTools: [PDFReviewTool] {
     if reanchor != nil { return [.circle, .highlight, .select] }
@@ -288,9 +313,11 @@ final class PDFReviewModel: ObservableObject {
     return [.circle, .highlight, .select, .erase]
   }
 
-  init(recognition: RecognitionService, store: PDFReviewStore? = nil) {
+  init(recognition: RecognitionService, store: PDFReviewStore? = nil,
+       assistant: any PDFReviewAssisting = PDFReviewAssistant()) {
     self.recognition = recognition
     self.store = store
+    self.assistant = assistant
   }
 
   func open(_ url: URL, carryingFeedback: Bool = false) {
@@ -330,6 +357,7 @@ final class PDFReviewModel: ObservableObject {
     }
     let updates = try reply.map { try agentReportUpdates($0, revision: fingerprint, comments: saved.comments + additions) } ?? []
 
+    cancelAssistant()
     invalidateRecognition()
     documentURL = url
     document = opened
@@ -358,7 +386,7 @@ final class PDFReviewModel: ObservableObject {
   }
 
   func chooseTool(_ tool: PDFReviewTool) {
-    guard !isTranscribing, availableTools.contains(tool) else { return }
+    guard !isTranscribing, !isRunningAssistant, availableTools.contains(tool) else { return }
     self.tool = tool
     markHint = nil
     if draft != nil { persist() }
@@ -378,7 +406,7 @@ final class PDFReviewModel: ObservableObject {
   }
 
   func startComment() {
-    guard draft == nil, reanchor == nil, let selection else { return }
+    guard !isRunningAssistant, draft == nil, reanchor == nil, let selection else { return }
     mutate { startDraft(PDFReviewComment(passage: selection)) }
   }
 
@@ -433,7 +461,7 @@ final class PDFReviewModel: ObservableObject {
   }
 
   func beginReanchoring(commentID: UUID, index: Int) {
-    guard draft == nil, reanchor == nil,
+    guard !isRunningAssistant, draft == nil, reanchor == nil,
       let comment = comments.first(where: { $0.id == commentID }),
       comment.passage.anchors.indices.contains(index),
       comment.passage.anchors[index].revision != revision else { return }
@@ -481,7 +509,8 @@ final class PDFReviewModel: ObservableObject {
   }
 
   func addGesture(_ strokes: [PDFReviewPageStroke], closed: Bool, tool: PDFReviewTool, draftID: UUID?) {
-    guard let document, let revision, !isTranscribing, draft?.id == draftID, self.tool == tool else { return }
+    guard let document, let revision, !isTranscribing, !isRunningAssistant,
+      !(isTutorOpen && tutorSession?.current.phase == .complete), draft?.id == draftID, self.tool == tool else { return }
     switch tool {
     case .select:
       return
@@ -547,7 +576,7 @@ final class PDFReviewModel: ObservableObject {
   }
 
   func clearInk() {
-    guard !isTranscribing, draft?.ink.isEmpty == false else { return }
+    guard !isTranscribing, !isRunningAssistant, draft?.ink.isEmpty == false else { return }
     mutate {
       draft?.ink.removeAll()
       draft?.hasUnreadInk = false
@@ -556,7 +585,7 @@ final class PDFReviewModel: ObservableObject {
   }
 
   func updateCommentText(_ text: String) {
-    guard !isTranscribing else { return }
+    guard !isTranscribing, !isRunningAssistant else { return }
     draft?.text = text
     draft?.hasUnreadInk = false
     persist()
@@ -572,8 +601,130 @@ final class PDFReviewModel: ObservableObject {
     persist()
   }
 
+  var canStartTutor: Bool {
+    hasSkillPassage && tutorSession == nil && reanchor == nil && !isTranscribing && !isRunningAssistant
+      && (draft.map { $0.ink.isEmpty && $0.text.isEmpty } ?? true)
+  }
+
+  func startTutor(connection: PDFReviewAssistantConnection) async {
+    guard canStartTutor, let passage = skillPassage else { return }
+    let quote = String(passage.quote.prefix(12_000))
+    let assistant = self.assistant
+    await runAssistant {
+      try await assistant.tutor(passage: quote, answered: [], connection: connection)
+    } apply: { reply in
+      let session = PDFTutorSession(passage: passage, current: reply)
+      mutate {
+        tutorSession = session
+        dismissDraft()
+        startDraft(PDFReviewComment(passage: passage, tutorSessionID: session.id))
+      }
+    }
+  }
+
+  func submitTutorAnswer(connection: PDFReviewAssistantConnection) async {
+    guard isTutorOpen, let tutorSession, tutorSession.current.question != nil,
+      let draft, draft.canSave, !isTranscribing, Self.isValidAgentMarkText(draft.text) else { return }
+    let quote = String(tutorSession.passage.quote.prefix(12_000))
+    let answers = tutorSession.answered + [PDFTutorExchange(reply: tutorSession.current,
+      answer: draft.text.trimmingCharacters(in: .whitespacesAndNewlines))]
+    let assistant = self.assistant
+    await runAssistant {
+      try await assistant.tutor(passage: quote, answered: answers, connection: connection)
+    } apply: { reply in
+      mutate {
+        self.tutorSession?.answered = answers
+        self.tutorSession?.current = reply
+        self.draft = PDFReviewComment(passage: tutorSession.passage, tutorSessionID: tutorSession.id)
+        clearError()
+      }
+    }
+  }
+
+  func resumeTutor() {
+    guard let session = tutorSession, draft == nil, reanchor == nil, !isRunningAssistant else { return }
+    mutate {
+      startDraft(session.pausedDraft ?? PDFReviewComment(passage: session.passage, tutorSessionID: session.id))
+      tutorSession?.pausedDraft = nil
+    }
+    if let anchor = session.passage.anchors.first { jumpTo(anchor) }
+  }
+
+  func pauseTutor() {
+    guard isTutorOpen else { return }
+    cancelAssistant()
+    mutate {
+      tutorSession?.pausedDraft = draft
+      dismissDraft()
+    }
+  }
+
+  func discardTutor() {
+    guard tutorSession != nil, !isRunningAssistant else { return }
+    mutate {
+      if isTutorOpen { dismissDraft() }
+      tutorSession = nil
+    }
+  }
+
+  func runReaderAction(_ action: PDFReaderAction, audience: String, connection: PDFReviewAssistantConnection) async {
+    guard !isTutorOpen, reanchor == nil, !isTranscribing, let passage = skillPassage,
+      !passage.quote.isEmpty else { return }
+    let quote = String(passage.quote.prefix(12_000))
+    let selectedNote = draft ?? (tool == .select && selection != nil ? nil : comments.first { $0.id == focusedCommentID })
+    let note = selectedNote.flatMap { $0.canSave ? String($0.text.prefix(4_000)) : nil } ?? ""
+    let audience = String(audience.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
+    let assistant = self.assistant
+    await runAssistant {
+      try await assistant.read(action, passage: quote, note: note,
+                               audience: audience.isEmpty ? "A first-time reader" : audience, connection: connection)
+    } apply: { questions in
+      guard !questions.isEmpty else {
+        assistantMessage = "\(action.title) returned no questions for this passage."
+        return
+      }
+      let proposals = questions.map { PDFReviewComment(passage: passage, agentInk: [], text: $0) }
+      mutate { pendingAgentMarks += proposals }
+      if let first = proposals.first { jumpToAgentMark(first.id) }
+    }
+  }
+
+  func cancelAssistant() {
+    cancelAssistantRequest?()
+    cancelAssistantRequest = nil
+    assistantRequestID = nil
+    isRunningAssistant = false
+    assistantMessage = nil
+  }
+
+  private func runAssistant<Value: Sendable>(_ request: @escaping @Sendable () async throws -> Value,
+                                             apply: (Value) -> Void) async {
+    guard !isRunningAssistant, !Task.isCancelled else { return }
+    assistantMessage = nil
+    isRunningAssistant = true
+    let id = UUID()
+    assistantRequestID = id
+    let task = Task { try await request() }
+    cancelAssistantRequest = { task.cancel() }
+    defer {
+      if assistantRequestID == id {
+        isRunningAssistant = false
+        assistantRequestID = nil
+        cancelAssistantRequest = nil
+      }
+    }
+    do {
+      let result = try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
+      guard assistantRequestID == id, !Task.isCancelled else { return }
+      apply(result)
+    } catch {
+      guard assistantRequestID == id, !Task.isCancelled, !task.isCancelled else { return }
+      assistantMessage = (error as? PDFReviewAssistantError ?? .unavailable).localizedDescription
+    }
+  }
+
   func transcribe(language: RecognitionLanguage, style: InkStyle) async {
-    guard let draft, let document, !isTranscribing else { return }
+    guard let draft, let document, !isTranscribing, !isRunningAssistant else { return }
     let groups = Dictionary(grouping: draft.ink, by: \.page)
     guard !groups.isEmpty else {
       errorMessage = "Write a comment on the page before transcribing."
@@ -644,7 +795,7 @@ final class PDFReviewModel: ObservableObject {
   }
 
   func saveComment() {
-    guard var comment = draft, comment.canSave, !isTranscribing else { return }
+    guard var comment = draft, comment.canSave, !isTranscribing, !isRunningAssistant, !isTutorOpen else { return }
     comment.text = comment.text.trimmingCharacters(in: .whitespacesAndNewlines)
     mutate {
       comments.append(comment)
@@ -653,7 +804,7 @@ final class PDFReviewModel: ObservableObject {
   }
 
   func cancelComment() {
-    guard draft != nil else { return }
+    guard draft != nil, !isRunningAssistant, !isTutorOpen else { return }
     mutate { dismissDraft() }
   }
 
@@ -676,7 +827,7 @@ final class PDFReviewModel: ObservableObject {
   }
 
   func undo() {
-    guard !isTranscribing, let previous = undoStack.popLast() else { return }
+    guard !isTranscribing, !isRunningAssistant, let previous = undoStack.popLast() else { return }
     cancelReanchoring()
     let currentSource = sourceReference
     let currentProjectFolder = projectFolder
@@ -700,7 +851,7 @@ final class PDFReviewModel: ObservableObject {
   private var snapshot: PDFReviewSnapshot {
     PDFReviewSnapshot(draft: draft, comments: comments, anchorTool: anchorTool, tool: tool,
                       sourceReference: sourceReference, projectFolder: projectFolder, pendingAgentMarks: pendingAgentMarks,
-                      importedAgentMarkIDs: importedAgentMarkIDs)
+                      importedAgentMarkIDs: importedAgentMarkIDs, tutorSession: tutorSession)
   }
 
   private func restore(_ snapshot: PDFReviewSnapshot) {
@@ -712,6 +863,7 @@ final class PDFReviewModel: ObservableObject {
     tool = snapshot.tool
     sourceReference = snapshot.sourceReference
     projectFolder = snapshot.projectFolder
+    tutorSession = snapshot.tutorSession
   }
 
   func retrySaving() { persist() }
@@ -720,6 +872,7 @@ final class PDFReviewModel: ObservableObject {
     guard hasUnsavedChanges, let store, let revision else { return }
     do {
       let archive = try store.load(revision: revision)
+      cancelAssistant()
       invalidateRecognition()
       restore(archive?.snapshot ?? PDFReviewSnapshot())
       reanchor = nil
@@ -751,6 +904,7 @@ final class PDFReviewModel: ObservableObject {
 
   func eraseLocalReviews() throws {
     try store?.erase()
+    cancelAssistant()
     invalidateRecognition()
     restore(PDFReviewSnapshot())
     document = nil
@@ -790,7 +944,8 @@ final class PDFReviewModel: ObservableObject {
     var erasedStrokes = Set<UUID>()
     for comment in items {
       for (page, mask) in masks {
-        for anchor in comment.passage.anchors where anchor.page == page && anchor.revision == revision {
+        for anchor in comment.passage.anchors where comment.tutorSessionID == nil
+          && anchor.page == page && anchor.revision == revision {
           if let region = anchor.region {
             let border = PDFReviewRegion.path(for: region.outline).copy(
               strokingWithWidth: 2, lineCap: .round, lineJoin: .round, miterLimit: 1)

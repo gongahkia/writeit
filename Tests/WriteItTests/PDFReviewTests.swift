@@ -112,7 +112,8 @@ struct PDFReviewTests {
 
   private func makeReview(
     candidates: [VisionTextCandidate] = [VisionTextCandidate(text: "Shorten this", confidence: 0.9)],
-    store: PDFReviewStore? = nil
+    store: PDFReviewStore? = nil,
+    assistant: any PDFReviewAssisting = PDFReviewAssistant()
   ) -> PDFReviewModel {
     PDFReviewModel(recognition: RecognitionService(
       capabilities: RecognitionBackendCapabilities(
@@ -121,7 +122,95 @@ struct PDFReviewTests {
       ),
       visionLanguageIdentifiers: [.english: "en-US"],
       vision: StubPDFReviewVision(candidates: candidates)
-    ), store: store)
+    ), store: store, assistant: assistant)
+  }
+
+  @Test("A tutor submits only confirmed transcription and preserves a paused session and its answer")
+  func tutorsWithConfirmedInk() async throws {
+    let url = try makePDF(pages: ["Conditional probability"])
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer {
+      try? FileManager.default.removeItem(at: url)
+      try? FileManager.default.removeItem(at: directory)
+    }
+    let store = PDFReviewStore(directory: directory.appendingPathComponent("reviews"), key: SymmetricKey(size: .bits256))
+    let transport = PDFSkillTransport([
+      #"{"phase":"diagnostic","question":"Which group is the denominator?","skills":[]}"#,
+      #"{"phase":"diagnostic","question":"Why does that group matter?","skills":[]}"#,
+    ])
+    let assistant = PDFReviewAssistant(requester: transport, readKey: { nil })
+    let connection = PDFReviewAssistantConnection(endpoint: "http://127.0.0.1:11434/v1/chat/completions", model: "fixture")
+    let review = makeReview(store: store, assistant: assistant)
+    review.open(url)
+    review.chooseTool(.select)
+    let document = try #require(review.document)
+    let page = try #require(document.page(at: 0))
+    review.select(page.selection(for: page.bounds(for: .cropBox)), in: document)
+    await review.startTutor(connection: connection)
+    #expect(review.isTutorOpen && review.tutorSession?.current.question == "Which group is the denominator?")
+    drawNote(in: review, on: page)
+    await review.submitTutorAnswer(connection: connection)
+    #expect(await transport.requests.count == 1)
+    await review.transcribe(language: .english, style: .default)
+    review.updateCommentText("Use the group we conditioned on.")
+    await review.submitTutorAnswer(connection: connection)
+    #expect(review.tutorSession?.answered.first?.answer == "Use the group we conditioned on.")
+    #expect(review.tutorSession?.current.question == "Why does that group matter?")
+    #expect(review.comments.isEmpty && review.feedbackText() == nil)
+    let requests = await transport.requests
+    #expect(requests.count == 2)
+    let submitted = String(decoding: try #require(requests.last?.httpBody), as: UTF8.self)
+    #expect(submitted.contains("Use the group we conditioned on."))
+    #expect(!submitted.contains("Shorten this") && !submitted.contains("image_url"))
+
+    drawNote(in: review, on: page)
+    review.pauseTutor()
+    #expect(review.draft == nil)
+    let reopened = makeReview(store: store, assistant: assistant)
+    reopened.open(url)
+    reopened.resumeTutor()
+    #expect(reopened.tutorSession?.answered.count == 1)
+    #expect(reopened.draft?.hasUnreadInk == true && reopened.draft?.ink.count == 1)
+    #expect(reopened.isTutorOpen)
+  }
+
+  @Test("Reader testing isolates author context, and both reader tools create reviewable marks")
+  func runsReaderSkills() async throws {
+    let url = try makePDF(pages: ["Release and rollback plan"])
+    defer { try? FileManager.default.removeItem(at: url) }
+    let transport = PDFSkillTransport([
+      #"{"questions":["Who decides to roll back?","Where is the on-call runbook?"]}"#,
+      #"{"questions":["Who decides to roll back?"]}"#,
+      #"{"questions":["Which incident supports that assumption?"]}"#,
+    ])
+    let review = makeReview(assistant: PDFReviewAssistant(requester: transport, readKey: { "fixture-key" }))
+    let connection = PDFReviewAssistantConnection(endpoint: "https://example.test/v1/chat/completions", model: "fixture")
+    review.open(url)
+    review.chooseTool(.select)
+    let document = try #require(review.document)
+    let page = try #require(document.page(at: 0))
+    review.select(page.selection(for: page.bounds(for: .cropBox)), in: document)
+    review.startComment()
+    review.updateCommentText("Private author context for this check.")
+    await review.runReaderAction(.readerTesting, audience: "On-call engineer", connection: connection)
+    await review.runReaderAction(.discernmentNudge, audience: "", connection: connection)
+    let requests = await transport.requests
+    #expect(requests.count == 3)
+    let first = String(decoding: try #require(requests.first?.httpBody), as: UTF8.self)
+    let second = String(decoding: try #require(requests.dropFirst().first?.httpBody), as: UTF8.self)
+    #expect(first.contains("Private author context for this check."))
+    #expect(!second.contains("Private author context for this check.") && second.contains("On-call engineer"))
+    #expect(review.pendingAgentMarks.map(\.text) == ["Who decides to roll back?", "Which incident supports that assumption?"])
+    #expect(review.pendingAgentMarks.allSatisfy { $0.passage.quote == "Release and rollback plan" })
+    #expect(review.comments.isEmpty && review.draft?.text == "Private author context for this check.")
+  }
+
+  @Test("The tutor rejects a malformed or premature change of phase")
+  func checksTutorReply() throws {
+    let practice = PDFTutorReply(phase: .practice, question: "How do you know?", feedback: nil, skills: [.init(name: "Recall", level: 1)])
+    #expect(throws: PDFReviewAssistantError.self) { try practice.validated(after: []) }
+    let multiple = PDFTutorReply(phase: .diagnostic, question: "What changed? Why?", feedback: nil, skills: [])
+    #expect(throws: PDFReviewAssistantError.self) { try multiple.validated(after: []) }
   }
 
   @Test("A closed outline finds the enclosed PDF text and a blank mark keeps its page location")
@@ -704,5 +793,21 @@ private struct StubPDFReviewVision: VisionTextRecognizing {
 
   func recognize(image: CGImage, languageIdentifier: String, customWords: [String]) throws -> [VisionTextCandidate] {
     candidates
+  }
+}
+
+private actor PDFSkillTransport: AICleanupRequesting {
+  private var replies: [String]
+  private(set) var requests: [URLRequest] = []
+
+  init(_ replies: [String]) {
+    self.replies = replies
+  }
+
+  func data(for request: URLRequest) async throws -> AICleanupHTTPResponse {
+    requests.append(request)
+    guard !replies.isEmpty else { throw URLError(.badServerResponse) }
+    let body = ["choices": [["message": ["content": replies.removeFirst()]]]]
+    return AICleanupHTTPResponse(data: try JSONSerialization.data(withJSONObject: body), statusCode: 200)
   }
 }

@@ -73,6 +73,7 @@ struct PDFReviewSnapshot: Codable {
   var projectFolder: URL?
   var pendingAgentMarks: [PDFReviewComment]?
   var importedAgentMarkIDs: Set<UUID>?
+  var tutorSession: PDFTutorSession?
 }
 
 struct PDFReviewArchive: Codable {

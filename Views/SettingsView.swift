@@ -153,6 +153,12 @@ struct CleanupSettingsView: View {
           .font(.caption)
           .foregroundStyle(.secondary)
       }
+      Section("PDF review skills") {
+        Toggle("Enable Socratic Tutor", isOn: $preferences.pdfSocraticTutorEnabled)
+        Toggle("Enable Reader Check and Discernment Nudge", isOn: $preferences.pdfReaderToolsEnabled)
+        Text("When you use a skill, the selected PDF text and any submitted answers or confirmed notes go to the chat endpoint above. Handwriting recognition stays on this Mac.")
+          .font(.caption).foregroundStyle(.secondary)
+      }
     }
     .padding(20)
     .navigationTitle("Cleanup")
