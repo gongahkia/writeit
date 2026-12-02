@@ -92,7 +92,7 @@ struct PDFReviewView: View {
 
   private var sidebar: some View {
     VStack(spacing: 0) {
-      if !review.comments.isEmpty || !review.pendingAgentMarks.isEmpty {
+      if !search.isEmpty || !review.comments.isEmpty || !review.pendingAgentMarks.isEmpty {
         HStack(spacing: 8) {
           Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
           TextField("Search comments", text: $search).textFieldStyle(.plain)
@@ -150,6 +150,9 @@ struct PDFReviewView: View {
         }
         .onChange(of: review.focusedCommentID) { _, id in
           if let id { scroll.scrollTo(id) }
+        }
+        .onChange(of: review.revision) {
+          if let id = review.focusedCommentID { scroll.scrollTo(id) }
         }
       }
       Divider()
