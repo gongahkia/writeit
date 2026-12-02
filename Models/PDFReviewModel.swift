@@ -62,6 +62,15 @@ struct PDFReviewJump {
   let bounds: CGRect?
 }
 
+struct PDFReviewQueue {
+  var suggestions: [PDFReviewComment] = []
+  var needsReview: [PDFReviewComment] = []
+  var otherFeedback: [PDFReviewComment] = []
+
+  var attentionIDs: [UUID] { (suggestions + needsReview).map(\.id) }
+  var isEmpty: Bool { suggestions.isEmpty && needsReview.isEmpty && otherFeedback.isEmpty }
+}
+
 struct PDFReviewReanchor {
   let commentID: UUID
   let anchorIndex: Int
@@ -256,6 +265,7 @@ final class PDFReviewModel: ObservableObject {
   @Published private(set) var revision: String?
   @Published private(set) var canUndo = false
   @Published private(set) var jump: PDFReviewJump?
+  @Published private(set) var focusedCommentID: UUID?
   @Published private(set) var reanchor: PDFReviewReanchor?
 
   private let recognition: RecognitionService
@@ -309,6 +319,7 @@ final class PDFReviewModel: ObservableObject {
     generation = recovered?.generation
     selection = nil
     jump = nil
+    focusedCommentID = nil
     reanchor = nil
     undoStack = []
     canUndo = false
@@ -322,6 +333,7 @@ final class PDFReviewModel: ObservableObject {
         comments += additions.map { reattach($0, in: opened, revision: fingerprint, from: previousRevision) }
       }
     }
+    if carryingFeedback { focusFirstReviewItem() }
   }
 
   func chooseTool(_ tool: PDFReviewTool) {
@@ -352,12 +364,45 @@ final class PDFReviewModel: ObservableObject {
   func jumpToAnchor(commentID: UUID, index: Int) {
     guard let comment = comments.first(where: { $0.id == commentID }),
       comment.passage.anchors.indices.contains(index) else { return }
+    focusedCommentID = commentID
     jumpTo(comment.passage.anchors[index])
   }
 
   func jumpToAgentMark(_ id: UUID) {
     guard let anchor = pendingAgentMarks.first(where: { $0.id == id })?.passage.anchors.first else { return }
+    focusedCommentID = id
     jumpTo(anchor)
+  }
+
+  func reviewQueue(matching query: String = "") -> PDFReviewQueue {
+    let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
+    func matches(_ comment: PDFReviewComment) -> Bool {
+      terms.allSatisfy { comment.text.localizedStandardContains($0) }
+    }
+    var queue = PDFReviewQueue(suggestions: pendingAgentMarks.filter(matches))
+    for comment in comments where matches(comment) {
+      let state = comment.reviewState(in: revision)
+      if comment.hasUnresolvedTarget(in: revision) || (state != .verified &&
+        (comment.agentReply != nil || comment.verificationRevision != nil)) {
+        queue.needsReview.append(comment)
+      } else {
+        queue.otherFeedback.append(comment)
+      }
+    }
+    return queue
+  }
+
+  func focusComment(_ id: UUID) {
+    if let comment = comments.first(where: { $0.id == id }) {
+      focusedCommentID = id
+      if let anchor = comment.passage.anchors.first(where: { $0.revision == revision }) { jumpTo(anchor) }
+    } else {
+      jumpToAgentMark(id)
+    }
+  }
+
+  private func focusFirstReviewItem() {
+    if let id = reviewQueue().attentionIDs.first { focusComment(id) }
   }
 
   private func jumpTo(_ anchor: PDFReviewAnchor) {
@@ -650,6 +695,7 @@ final class PDFReviewModel: ObservableObject {
       restore(archive?.snapshot ?? PDFReviewSnapshot())
       reanchor = nil
       jump = nil
+      focusedCommentID = nil
       generation = archive?.generation
       undoStack = []
       canUndo = false
@@ -684,6 +730,7 @@ final class PDFReviewModel: ObservableObject {
     selection = nil
     reanchor = nil
     jump = nil
+    focusedCommentID = nil
     undoStack = []
     canUndo = false
     generation = nil
@@ -926,6 +973,7 @@ final class PDFReviewModel: ObservableObject {
           comments[index].agentReplyRevision = report.reviewedPDFSHA256
         }
       }
+      focusFirstReviewItem()
     }
     return updates.count
   }

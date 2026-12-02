@@ -14,6 +14,7 @@ struct PDFReviewView: View {
   @State private var importMessage: String?
   @State private var facingPages = false
   @State private var confirmsReload = false
+  @State private var search = ""
 
   var body: some View {
     Group {
@@ -90,60 +91,65 @@ struct PDFReviewView: View {
 
   private var sidebar: some View {
     VStack(spacing: 0) {
-      ScrollView {
-        VStack(alignment: .leading, spacing: 18) {
-          if let storageMessage = review.storageMessage {
-            Text(storageMessage).foregroundStyle(.red).font(.callout)
-            HStack {
-              Button("Retry Saving", action: review.retrySaving)
-              Button("Reload Saved Review…") { confirmsReload = true }
-            }
-          }
-          if review.reanchor != nil {
-            VStack(alignment: .leading, spacing: 8) {
-              Text("Replace the unresolved target").font(.headline)
-              Text(review.markHint ?? reanchorHint).foregroundStyle(.secondary)
-              HStack {
-                Button("Cancel", action: review.cancelReanchoring)
-                if review.tool == .select {
-                  Button("Use Selection", action: review.useSelectionForReanchor)
-                    .buttonStyle(.borderedProminent).disabled(review.selection == nil)
-                }
-              }
-            }
-          } else if let draft = review.draft {
-            PDFCommentEditor(review: review, draft: draft, preferences: preferences)
-          } else if review.tool == .select, let selection = review.selection {
-            passageSummary(selection)
-            Button("Write Comment", systemImage: "pencil", action: review.startComment)
-              .buttonStyle(.borderedProminent)
-          } else {
-            Text(review.markHint ?? toolHint).foregroundStyle(.secondary)
-          }
-
-          if !review.pendingAgentMarks.isEmpty {
-            Divider()
-            Text("Agent suggestions").font(.headline)
-            ForEach(review.pendingAgentMarks) { mark in
-              PDFReviewAgentMarkRow(review: review, mark: mark)
-            }
-          }
-
-          if !review.comments.isEmpty {
-            Divider()
-            Text("Feedback").font(.headline)
-            ForEach(review.comments) { comment in
-              PDFReviewFeedbackRow(review: review, comment: comment)
-              Divider()
-            }
-            TextField("Source file or revision (optional)", text: Binding(
-              get: { review.sourceReference }, set: { review.updateSourceReference($0) }
-            ))
-              .textFieldStyle(.roundedBorder)
+      if !review.comments.isEmpty || !review.pendingAgentMarks.isEmpty {
+        HStack(spacing: 8) {
+          Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+          TextField("Search comments", text: $search).textFieldStyle(.plain)
+          if !search.isEmpty {
+            Button("Clear Search", systemImage: "xmark.circle.fill") { search = "" }
+              .labelStyle(.iconOnly).buttonStyle(.plain)
           }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
+        .padding(10)
+        Divider()
+      }
+      ScrollViewReader { scroll in
+        ScrollView {
+          VStack(alignment: .leading, spacing: 18) {
+            if let storageMessage = review.storageMessage {
+              Text(storageMessage).foregroundStyle(.red).font(.callout)
+              HStack {
+                Button("Retry Saving", action: review.retrySaving)
+                Button("Reload Saved Review…") { confirmsReload = true }
+              }
+            }
+            if review.reanchor != nil {
+              VStack(alignment: .leading, spacing: 8) {
+                Text("Replace the unresolved target").font(.headline)
+                Text(review.markHint ?? reanchorHint).foregroundStyle(.secondary)
+                HStack {
+                  Button("Cancel", action: review.cancelReanchoring)
+                  if review.tool == .select {
+                    Button("Use Selection", action: review.useSelectionForReanchor)
+                      .buttonStyle(.borderedProminent).disabled(review.selection == nil)
+                  }
+                }
+              }
+            } else if let draft = review.draft {
+              PDFCommentEditor(review: review, draft: draft, preferences: preferences)
+            } else if review.tool == .select, let selection = review.selection {
+              passageSummary(selection)
+              Button("Write Comment", systemImage: "pencil", action: review.startComment)
+                .buttonStyle(.borderedProminent)
+            } else {
+              Text(review.markHint ?? toolHint).foregroundStyle(.secondary)
+            }
+
+            feedbackQueue
+
+            if !review.comments.isEmpty {
+              TextField("Source file or revision (optional)", text: Binding(
+                get: { review.sourceReference }, set: { review.updateSourceReference($0) }
+              ))
+                .textFieldStyle(.roundedBorder)
+            }
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(16)
+        }
+        .onChange(of: review.focusedCommentID) { _, id in
+          if let id { scroll.scrollTo(id) }
+        }
       }
       Divider()
       VStack(alignment: .leading, spacing: 8) {
@@ -182,6 +188,39 @@ struct PDFReviewView: View {
     .onChange(of: review.sourceReference) { copyMessage = nil }
   }
 
+  @ViewBuilder private var feedbackQueue: some View {
+    let queue = review.reviewQueue(matching: search)
+    if !queue.suggestions.isEmpty {
+      Divider()
+      Text("Agent suggestions").font(.headline)
+      ForEach(queue.suggestions) { mark in
+        PDFReviewAgentMarkRow(review: review, mark: mark, advance: advance(after: mark.id, in: queue)).id(mark.id)
+      }
+    }
+    feedbackSection("Needs review", comments: queue.needsReview, queue: queue)
+    feedbackSection("Feedback", comments: queue.otherFeedback, queue: queue)
+    if queue.isEmpty && !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      Text("No matching comments").foregroundStyle(.secondary)
+    }
+  }
+
+  @ViewBuilder private func feedbackSection(_ title: String, comments: [PDFReviewComment], queue: PDFReviewQueue) -> some View {
+    if !comments.isEmpty {
+      Divider()
+      Text(title).font(.headline)
+      ForEach(comments) { comment in
+        PDFReviewFeedbackRow(review: review, comment: comment, advance: advance(after: comment.id, in: queue)).id(comment.id)
+      }
+    }
+  }
+
+  private func advance(after id: UUID, in queue: PDFReviewQueue) -> () -> Void {
+    let ids = queue.attentionIDs
+    let next = ids.firstIndex(of: id).flatMap { index in ids.dropFirst(index + 1).first }
+      ?? ids.first(where: { $0 != id })
+    return { if let next { review.focusComment(next) } }
+  }
+
   private var reanchorHint: String {
     switch review.tool {
     case .circle: "Draw a new loop or box around the target."
@@ -212,6 +251,7 @@ struct PDFReviewView: View {
     copyMessage = nil
     importMessage = nil
     exportedReview = nil
+    search = ""
     review.open(url, carryingFeedback: carryingFeedback)
   }
 
@@ -268,27 +308,41 @@ struct PDFReviewView: View {
 private struct PDFReviewAgentMarkRow: View {
   @ObservedObject var review: PDFReviewModel
   let mark: PDFReviewComment
+  let advance: () -> Void
   @State private var isEditing = false
   @State private var editedText = ""
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      Button(mark.passage.pageLabel, systemImage: "arrow.up.left") { review.jumpToAgentMark(mark.id) }
-        .buttonStyle(.link).controlSize(.small)
-      Text(mark.text).textSelection(.enabled)
+      Button(action: { review.focusComment(mark.id) }) {
+        VStack(alignment: .leading, spacing: 6) {
+          Label(mark.passage.pageLabel, systemImage: "arrow.up.left").font(.caption).foregroundStyle(.secondary)
+          Text(mark.text)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
       HStack(spacing: 8) {
-        Button("Accept") { review.acceptAgentMark(mark.id, text: mark.text) }
+        Button("Accept") {
+          review.acceptAgentMark(mark.id, text: mark.text)
+          advance()
+        }
+        .buttonStyle(.borderedProminent)
         Button("Edit & Accept…") {
           editedText = mark.text
           isEditing = true
         }
-        Button("Dismiss", role: .destructive) { review.dismissAgentMark(mark.id) }
+        Button("Dismiss", role: .destructive) {
+          review.dismissAgentMark(mark.id)
+          advance()
+        }
       }
       .controlSize(.small)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(10)
-    .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+    .background(Color.accentColor.opacity(review.focusedCommentID == mark.id ? 0.14 : 0.04),
+                in: RoundedRectangle(cornerRadius: 8))
     .sheet(isPresented: $isEditing) {
       VStack(alignment: .leading, spacing: 12) {
         Text("Edit agent suggestion").font(.headline)
@@ -300,6 +354,7 @@ private struct PDFReviewAgentMarkRow: View {
           Button("Accept") {
             isEditing = false
             review.acceptAgentMark(mark.id, text: editedText)
+            advance()
           }
           .keyboardShortcut(.defaultAction)
           .disabled(!PDFReviewModel.isValidAgentMarkText(editedText))
@@ -314,24 +369,18 @@ private struct PDFReviewAgentMarkRow: View {
 private struct PDFReviewFeedbackRow: View {
   @ObservedObject var review: PDFReviewModel
   let comment: PDFReviewComment
+  let advance: () -> Void
 
   var body: some View {
     let state = comment.reviewState(in: review.revision)
     VStack(alignment: .leading, spacing: 8) {
       HStack(alignment: .top, spacing: 8) {
-        if let first = comment.passage.anchors.firstIndex(where: { $0.revision == review.revision }) {
-          Button(action: { review.jumpToAnchor(commentID: comment.id, index: first) }) {
-            Text(comment.text).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-          }
-          .buttonStyle(.plain)
-          .help("Jump to this feedback on the PDF")
-        } else {
-          Text(comment.text).frame(maxWidth: .infinity, alignment: .leading)
+        Button(action: { review.focusComment(comment.id) }) {
+          Text(comment.text).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .help("Select this feedback and show its target")
         Menu {
-          if state != .verified && !comment.hasUnresolvedTarget(in: review.revision) {
-            Button("Mark Verified", systemImage: "checkmark", action: { review.verifyComment(comment.id) })
-          }
           if state != .open || comment.verificationRevision != nil {
             Button("Reopen Feedback", action: { review.reopenComment(comment.id) })
           }
@@ -374,7 +423,17 @@ private struct PDFReviewFeedbackRow: View {
           Text(context).font(.caption).foregroundStyle(.secondary).lineLimit(2).help(context)
         }
       }
+      if state != .verified && !comment.hasUnresolvedTarget(in: review.revision) && review.focusedCommentID == comment.id {
+        Button("Mark Verified", systemImage: "checkmark") {
+          review.verifyComment(comment.id)
+          advance()
+        }
+        .buttonStyle(.borderedProminent).controlSize(.small)
+      }
     }
+    .padding(10)
+    .background(Color.accentColor.opacity(review.focusedCommentID == comment.id ? 0.14 : 0.04),
+                in: RoundedRectangle(cornerRadius: 8))
   }
 }
 
@@ -674,6 +733,17 @@ final class PDFReviewPageInkView: NSView {
     for mark in review.pendingAgentMarks {
       if let anchor = mark.passage.anchors.first, anchor.page == pageNumber, anchor.revision == review.revision {
         drawAgentMark(mark, at: anchor, pending: true, in: pdfView)
+      }
+    }
+    if let focused = (annotations + review.pendingAgentMarks).first(where: { $0.id == review.focusedCommentID }) {
+      for anchor in focused.passage.anchors where anchor.page == pageNumber && anchor.revision == review.revision {
+        for rect in anchor.region.map({ [$0.bounds] }) ?? anchor.rectangles {
+          let frame = convert(pdfView.convert(rect, from: page), from: pdfView).insetBy(dx: -2, dy: -2)
+          let outline = NSBezierPath(roundedRect: frame, xRadius: 4, yRadius: 4)
+          NSColor.controlAccentColor.setStroke()
+          outline.lineWidth = 2
+          outline.stroke()
+        }
       }
     }
     guard let gesture = pdfView.gesture else { return }
