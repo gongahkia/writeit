@@ -65,6 +65,7 @@ struct PDFReviewView: View {
 
         Menu {
           Button("Open PDF…", action: choosePDF)
+          Button("Open Revision & Reply…", action: openReturnedRevision).disabled(review.comments.isEmpty)
           Button("Open Revision and Carry Feedback…") { choosePDF(carryingFeedback: true) }
             .disabled(review.comments.isEmpty)
         } label: {
@@ -175,7 +176,12 @@ struct PDFReviewView: View {
           Spacer()
           Menu {
             Button("Copy Feedback", systemImage: "doc.on.doc", action: copyFeedback)
-            Button("Save to Project…", systemImage: "folder", action: exportFeedback)
+            if let folder = review.projectFolder {
+              Button("Save to Project", systemImage: "folder") { saveFeedback(to: folder) }
+              Button("Choose Project Folder…", action: chooseProjectFolder)
+            } else {
+              Button("Save to Project…", systemImage: "folder", action: chooseProjectFolder)
+            }
           } label: {
             Label("Share Feedback", systemImage: "square.and.arrow.up")
           }
@@ -247,12 +253,31 @@ struct PDFReviewView: View {
     let panel = NSOpenPanel()
     panel.allowedContentTypes = [.pdf]
     panel.allowsMultipleSelection = false
+    if carryingFeedback { panel.directoryURL = review.documentURL?.deletingLastPathComponent() }
     guard panel.runModal() == .OK, let url = panel.url else { return }
     copyMessage = nil
     importMessage = nil
     exportedReview = nil
     search = ""
     review.open(url, carryingFeedback: carryingFeedback)
+  }
+
+  private func openReturnedRevision() {
+    let panel = NSOpenPanel()
+    panel.allowedContentTypes = [.pdf]
+    panel.message = "Choose the revised PDF. Place response.json in the same folder."
+    panel.prompt = "Open Revision & Reply"
+    panel.directoryURL = exportedReview ?? review.projectFolder ?? review.documentURL?.deletingLastPathComponent()
+    guard panel.runModal() == .OK, let url = panel.url else { return }
+    do {
+      let count = try review.openReturnedRevision(url)
+      copyMessage = nil
+      exportedReview = nil
+      search = ""
+      importMessage = replyMessage(count)
+    } catch {
+      exchangeError = error.localizedDescription
+    }
   }
 
   private func copyFeedback() {
@@ -263,15 +288,21 @@ struct PDFReviewView: View {
     copyMessage = pasteboard.setString(text, forType: .string) ? "Copied Markdown" : "Couldn’t copy feedback"
   }
 
-  private func exportFeedback() {
+  private func chooseProjectFolder() {
     let panel = NSOpenPanel()
     panel.message = "Choose the project folder for the Markdown and JSON feedback."
     panel.prompt = "Save Here"
     panel.canChooseFiles = false
     panel.canChooseDirectories = true
+    panel.directoryURL = review.projectFolder ?? review.documentURL?.deletingLastPathComponent()
     guard panel.runModal() == .OK, let directory = panel.url else { return }
+    saveFeedback(to: directory)
+  }
+
+  private func saveFeedback(to directory: URL) {
     do {
       exportedReview = try review.exportFeedback(to: directory)
+      if review.projectFolder != directory { review.rememberProjectFolder(directory) }
       copyMessage = "Saved feedback.md and feedback.json"
     } catch {
       exchangeError = error.localizedDescription
@@ -282,13 +313,18 @@ struct PDFReviewView: View {
     let panel = NSOpenPanel()
     panel.allowedContentTypes = [.json]
     panel.prompt = "Import Reply"
+    panel.directoryURL = exportedReview ?? review.projectFolder
     guard panel.runModal() == .OK, let url = panel.url else { return }
     do {
       let count = try review.applyAgentReport(PDFReviewExchange.readReport(from: url))
-      importMessage = count == 0 ? "Feedback is already up to date" : "Updated \(count) feedback \(count == 1 ? "item" : "items")"
+      importMessage = replyMessage(count)
     } catch {
       exchangeError = error.localizedDescription
     }
+  }
+
+  private func replyMessage(_ count: Int) -> String {
+    count == 0 ? "Feedback is already up to date" : "Updated \(count) feedback \(count == 1 ? "item" : "items")"
   }
 
   private func importAgentMarks() {

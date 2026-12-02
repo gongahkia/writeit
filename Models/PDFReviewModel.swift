@@ -262,6 +262,7 @@ final class PDFReviewModel: ObservableObject {
   @Published private(set) var markHint: String?
   @Published private(set) var tool: PDFReviewTool = .circle
   @Published private(set) var sourceReference = ""
+  @Published private(set) var projectFolder: URL?
   @Published private(set) var revision: String?
   @Published private(set) var canUndo = false
   @Published private(set) var jump: PDFReviewJump?
@@ -289,29 +290,42 @@ final class PDFReviewModel: ObservableObject {
   }
 
   func open(_ url: URL, carryingFeedback: Bool = false) {
+    do { try open(url, carryingFeedback: carryingFeedback, reply: nil) }
+    catch { errorMessage = error.localizedDescription }
+  }
+
+  @discardableResult
+  func openReturnedRevision(_ url: URL) throws -> Int {
+    try open(url, carryingFeedback: true, reply: PDFReviewExchange.readReplyBesidePDF(url))
+  }
+
+  @discardableResult
+  private func open(_ url: URL, carryingFeedback: Bool, reply: PDFReviewAgentReport?) throws -> Int {
     if hasUnsavedChanges { persist() }
-    guard !hasUnsavedChanges else { return }
+    guard !hasUnsavedChanges else { throw PDFReviewExchangeError.unsavedReview }
     guard let bytes = try? Data(contentsOf: url), let opened = PDFDocument(data: bytes) else {
-      errorMessage = "This file could not be opened as a PDF."
-      return
+      throw PDFReviewExchangeError.unreadablePDF
     }
-    guard !opened.isLocked else {
-      errorMessage = "Unlock the PDF before opening it for review."
-      return
-    }
-    guard opened.pageCount > 0 else {
-      errorMessage = "This PDF has no pages to review."
-      return
-    }
+    guard !opened.isLocked else { throw PDFReviewExchangeError.lockedPDF }
+    guard opened.pageCount > 0 else { throw PDFReviewExchangeError.emptyPDF }
     let fingerprint = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
-    let recovered: PDFReviewArchive?
-    do { recovered = try store?.load(revision: fingerprint) }
-    catch {
-      errorMessage = error.localizedDescription
-      return
+    if let reply, (reply.resultPDFSHA256 ?? reply.reviewedPDFSHA256) != fingerprint {
+      throw PDFReviewExchangeError.wrongRevision
     }
-    let prior = carryingFeedback && revision != fingerprint ? comments : []
-    let previousRevision = revision
+    let recovered = try store?.load(revision: fingerprint)
+    let saved = recovered?.snapshot ?? PDFReviewSnapshot()
+    let savedIDs = Set(saved.comments.map(\.id))
+    let inheritedFolder = carryingFeedback ? projectFolder : nil
+    let additions: [PDFReviewComment]
+    if carryingFeedback, let revision, revision != fingerprint {
+      additions = comments.filter { !savedIDs.contains($0.id) }.map {
+        reattach($0, in: opened, revision: fingerprint, from: revision)
+      }
+    } else {
+      additions = []
+    }
+    let updates = try reply.map { try agentReportUpdates($0, revision: fingerprint, comments: saved.comments + additions) } ?? []
+
     invalidateRecognition()
     documentURL = url
     document = opened
@@ -325,15 +339,18 @@ final class PDFReviewModel: ObservableObject {
     canUndo = false
     clearError()
     markHint = nil
-    restore(recovered?.snapshot ?? PDFReviewSnapshot())
-    let existingIDs = Set(comments.map(\.id))
-    let additions = prior.filter { !existingIDs.contains($0.id) }
-    if let previousRevision, !additions.isEmpty {
+    restore(saved)
+    projectFolder = saved.projectFolder ?? inheritedFolder
+    if !additions.isEmpty || !updates.isEmpty {
       mutate {
-        comments += additions.map { reattach($0, in: opened, revision: fingerprint, from: previousRevision) }
+        comments += additions
+        applyAgentUpdates(updates, reviewedRevision: reply?.reviewedPDFSHA256)
       }
+    } else if projectFolder != saved.projectFolder {
+      persist()
     }
     if carryingFeedback { focusFirstReviewItem() }
+    return updates.count
   }
 
   func chooseTool(_ tool: PDFReviewTool) {
@@ -546,6 +563,11 @@ final class PDFReviewModel: ObservableObject {
     persist()
   }
 
+  func rememberProjectFolder(_ folder: URL) {
+    projectFolder = folder
+    persist()
+  }
+
   func transcribe(language: RecognitionLanguage, style: InkStyle) async {
     guard let draft, let document, !isTranscribing else { return }
     let groups = Dictionary(grouping: draft.ink, by: \.page)
@@ -653,8 +675,10 @@ final class PDFReviewModel: ObservableObject {
     guard !isTranscribing, let previous = undoStack.popLast() else { return }
     cancelReanchoring()
     let currentSource = sourceReference
+    let currentProjectFolder = projectFolder
     restore(previous)
     sourceReference = currentSource
+    projectFolder = currentProjectFolder
     markHint = nil
     clearError()
     canUndo = !undoStack.isEmpty
@@ -671,7 +695,7 @@ final class PDFReviewModel: ObservableObject {
 
   private var snapshot: PDFReviewSnapshot {
     PDFReviewSnapshot(draft: draft, comments: comments, anchorTool: anchorTool, tool: tool,
-                      sourceReference: sourceReference, pendingAgentMarks: pendingAgentMarks,
+                      sourceReference: sourceReference, projectFolder: projectFolder, pendingAgentMarks: pendingAgentMarks,
                       importedAgentMarkIDs: importedAgentMarkIDs)
   }
 
@@ -683,6 +707,7 @@ final class PDFReviewModel: ObservableObject {
     anchorTool = snapshot.anchorTool
     tool = snapshot.tool
     sourceReference = snapshot.sourceReference
+    projectFolder = snapshot.projectFolder
   }
 
   func retrySaving() { persist() }
@@ -946,11 +971,22 @@ final class PDFReviewModel: ObservableObject {
 
   @discardableResult
   func applyAgentReport(_ report: PDFReviewAgentReport) throws -> Int {
+    guard let revision else { throw PDFReviewExchangeError.wrongRevision }
+    let updates = try agentReportUpdates(report, revision: revision, comments: comments)
+    if !updates.isEmpty {
+      mutate { applyAgentUpdates(updates, reviewedRevision: report.reviewedPDFSHA256) }
+      focusFirstReviewItem()
+    }
+    return updates.count
+  }
+
+  private func agentReportUpdates(_ report: PDFReviewAgentReport, revision: String, comments: [PDFReviewComment])
+    throws -> [(index: Int, reply: PDFReviewAgentUpdate)] {
     guard report.version == PDFReviewExchange.version, !report.updates.isEmpty,
       Set(report.updates.map(\.annotationID)).count == report.updates.count else {
       throw PDFReviewExchangeError.invalidReport
     }
-    guard let revision, report.resultPDFSHA256 == nil || report.resultPDFSHA256 == revision else {
+    guard report.resultPDFSHA256 == nil || report.resultPDFSHA256 == revision else {
       throw PDFReviewExchangeError.wrongRevision
     }
     let indices = Dictionary(uniqueKeysWithValues: comments.enumerated().map { ($0.element.id, $0.offset) })
@@ -966,16 +1002,14 @@ final class PDFReviewModel: ObservableObject {
       if comment.agentReply == reply && comment.agentReplyRevision == report.reviewedPDFSHA256 { continue }
       updates.append((index, reply))
     }
-    if !updates.isEmpty {
-      mutate {
-        for (index, reply) in updates {
-          comments[index].agentReply = reply
-          comments[index].agentReplyRevision = report.reviewedPDFSHA256
-        }
-      }
-      focusFirstReviewItem()
+    return updates
+  }
+
+  private func applyAgentUpdates(_ updates: [(index: Int, reply: PDFReviewAgentUpdate)], reviewedRevision: String?) {
+    for (index, reply) in updates {
+      comments[index].agentReply = reply
+      comments[index].agentReplyRevision = reviewedRevision
     }
-    return updates.count
   }
 
   func verifyComment(_ id: UUID) {

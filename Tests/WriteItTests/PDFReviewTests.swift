@@ -464,6 +464,9 @@ struct PDFReviewTests {
     #expect(review.reviewQueue(matching: "Target words").isEmpty)
 
     let bundle = try review.exportFeedback(to: directory)
+    review.rememberProjectFolder(directory)
+    let returnedPDF = bundle.appendingPathComponent("revised.pdf")
+    try FileManager.default.copyItem(at: updated, to: returnedPDF)
     let markdown = try String(contentsOf: bundle.appendingPathComponent("feedback.md"), encoding: .utf8)
     #expect(markdown.contains("response.json"))
     let jsonData = try Data(contentsOf: bundle.appendingPathComponent("feedback.json"))
@@ -475,14 +478,21 @@ struct PDFReviewTests {
     #expect(items.first?["state"] as? String == "open")
     #expect((items.first?["targets"] as? [[String: Any]])?.first?["quote"] as? String == "Target words")
 
-    review.open(updated, carryingFeedback: true)
-    let resultRevision = try #require(review.revision)
+    let resultRevision = SHA256.hash(data: try Data(contentsOf: returnedPDF)).map { String(format: "%02x", $0) }.joined()
     let clarification = PDFReviewAgentUpdate(annotationID: id, status: .needsClarification, note: "Which caption?")
     let report = PDFReviewAgentReport(version: 1, reviewedPDFSHA256: sourceRevision,
                                       resultPDFSHA256: resultRevision, updates: [clarification])
     let file = bundle.appendingPathComponent("response.json")
+    #expect(throws: PDFReviewExchangeError.missingReply) { try review.openReturnedRevision(returnedPDF) }
+    let wrongResult = PDFReviewAgentReport(version: 1, reviewedPDFSHA256: sourceRevision,
+                                           resultPDFSHA256: sourceRevision, updates: [clarification])
+    try JSONEncoder().encode(wrongResult).write(to: file)
+    #expect(throws: PDFReviewExchangeError.wrongRevision) { try review.openReturnedRevision(returnedPDF) }
+    #expect(review.revision == sourceRevision)
+    #expect(review.comments.first?.reviewState(in: sourceRevision) == .open)
     try JSONEncoder().encode(report).write(to: file)
-    #expect(try review.applyAgentReport(PDFReviewExchange.readReport(from: file)) == 1)
+    #expect(try review.openReturnedRevision(returnedPDF) == 1)
+    #expect(review.projectFolder == directory)
     #expect(review.comments.first?.reviewState(in: resultRevision) == .needsClarification)
     #expect(review.reviewQueue().attentionIDs == [id])
     #expect(review.focusedCommentID == id)
@@ -508,6 +518,7 @@ struct PDFReviewTests {
 
     let reopened = makeReview(store: store)
     reopened.open(updated)
+    #expect(reopened.projectFolder == directory)
     #expect(reopened.comments.first?.reviewState(in: resultRevision) == .verified)
     reopened.reopenComment(id)
     #expect(reopened.comments.first?.reviewState(in: resultRevision) == .open)

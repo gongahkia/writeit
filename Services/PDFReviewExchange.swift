@@ -52,6 +52,7 @@ struct PDFReviewAgentInkPoint: Codable {
 
 enum PDFReviewExchangeError: LocalizedError, Equatable {
   case noFeedback, invalidReport, wrongRevision, unknownAnnotation
+  case unreadablePDF, lockedPDF, emptyPDF, missingReply, unsavedReview
   case invalidProposals, wrongProposalRevision, invalidProposal(UUID)
 
   var errorDescription: String? {
@@ -60,6 +61,11 @@ enum PDFReviewExchangeError: LocalizedError, Equatable {
     case .invalidReport: "Choose a version 1 WriteIt reply with one update per annotation."
     case .wrongRevision: "Open the PDF revision that this reply belongs to."
     case .unknownAnnotation: "This reply includes feedback that is missing from the open review."
+    case .unreadablePDF: "This file could not be opened as a PDF."
+    case .lockedPDF: "Unlock the PDF before opening it for review."
+    case .emptyPDF: "This PDF has no pages to review."
+    case .missingReply: "Place response.json beside the revised PDF, then open the PDF with Open Revision & Reply."
+    case .unsavedReview: "Save or reload the current review before opening another PDF."
     case .invalidProposals: "Choose a version 1 WriteIt agent marks file with 1–100 unique annotations."
     case .wrongProposalRevision: "Open the exact PDF revision that these agent marks belong to."
     case .invalidProposal(let id): "Agent mark \(id) needs text and valid coordinates on a page of this PDF."
@@ -143,7 +149,7 @@ struct PDFReviewExchange {
       }
       ```
 
-      If you return a regenerated PDF, you can include its exact SHA-256 as `resultPDFSHA256`. The reviewer opens that PDF using **Open Revision and Carry Feedback**, then selects **Import → Reply…**. The reviewer verifies each change in WriteIt.
+      If you return a regenerated PDF, place it beside `response.json` and include its exact SHA-256 as `resultPDFSHA256`. The reviewer selects the PDF once with **Open Revision & Reply…**. The reviewer verifies each change in WriteIt.
 
       To propose new handwritten feedback, use the WriteIt agent handwriting SDK to produce `agent-marks.json`. The reviewer imports it through **Import → Agent Marks…** and chooses which marks to accept.
 
@@ -156,6 +162,12 @@ struct PDFReviewExchange {
 
   static func readReport(from url: URL) throws -> PDFReviewAgentReport {
     try readJSON(from: url, failure: .invalidReport)
+  }
+
+  static func readReplyBesidePDF(_ pdf: URL) throws -> PDFReviewAgentReport {
+    let reply = pdf.deletingLastPathComponent().appendingPathComponent("response.json")
+    guard FileManager.default.fileExists(atPath: reply.path) else { throw PDFReviewExchangeError.missingReply }
+    return try readReport(from: reply)
   }
 
   static func readProposals(from url: URL) throws -> PDFReviewAgentProposals {
