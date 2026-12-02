@@ -4,7 +4,7 @@ import CryptoKit
 import PDFKit
 
 enum PDFReviewTool: String, Codable, Identifiable {
-  case circle, highlight, select, write, erase
+  case circle, highlight, arrow, select, write, erase
 
   var id: Self { self }
 }
@@ -16,6 +16,7 @@ struct PDFReviewPassage: Codable {
   var pageNumbers: [Int] { Set(anchors.map(\.page)).sorted() }
 
   var pageLabel: String {
+    guard !pageNumbers.isEmpty else { return "No linked target" }
     let label = pageNumbers.count == 1 ? "Page" : "Pages"
     return "\(label) \(pageNumbers.map(String.init).joined(separator: ", "))"
   }
@@ -36,7 +37,9 @@ struct PDFReviewComment: Codable, Identifiable {
   var text = ""
   var hasUnreadInk = false
 
-  var canSave: Bool { !hasUnreadInk && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+  var canSave: Bool {
+    !passage.anchors.isEmpty && !hasUnreadInk && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
   var isAgentAuthored: Bool { agentInk != nil }
   var hasVerification: Bool { reviewerVerifiedRevision != nil || reviewerVerified == true }
 
@@ -103,6 +106,31 @@ extension InkPoint {
   }
 }
 
+enum PDFReviewTargetMethod: String, Codable {
+  case circle, highlight, selection, arrow, nearbyText, agentRegion
+}
+
+struct PDFReviewArrow: Codable {
+  let tail: CGPoint
+  let tip: CGPoint
+
+  init?(tail: CGPoint, tip: CGPoint) {
+    let distance = hypot(tip.x - tail.x, tip.y - tail.y)
+    guard distance.isFinite, distance >= 7 else { return nil }
+    self.tail = tail
+    self.tip = tip
+  }
+
+  var paths: [[CGPoint]] {
+    let angle = atan2(tip.y - tail.y, tip.x - tail.x)
+    let head = min(9, hypot(tip.x - tail.x, tip.y - tail.y) * 0.4)
+    let wings = [-CGFloat.pi / 6, .pi / 6].map { offset in
+      CGPoint(x: tip.x - head * cos(angle + offset), y: tip.y - head * sin(angle + offset))
+    }
+    return [[tail, tip], [wings[0], tip, wings[1]]]
+  }
+}
+
 struct PDFReviewAnchor: Codable {
   let revision: String
   let page: Int
@@ -110,12 +138,14 @@ struct PDFReviewAnchor: Codable {
   var region: PDFReviewRegion? = nil
   var highlight: PDFReviewHighlight? = nil
   var rectangles: [CGRect] = []
+  var method: PDFReviewTargetMethod?
+  var arrows: [PDFReviewArrow]?
 
   var quote: String { excerpts.map(\.text).joined(separator: "\n") }
 
   @MainActor
   init(revision: String, pageNumber: Int, page: PDFPage, selections: [PDFSelection],
-       region: PDFReviewRegion? = nil, highlight: PDFReviewHighlight? = nil) {
+       region: PDFReviewRegion? = nil, highlight: PDFReviewHighlight? = nil, method: PDFReviewTargetMethod? = nil) {
     self.revision = revision
     self.page = pageNumber
     excerpts = selections.flatMap { selection in
@@ -126,7 +156,45 @@ struct PDFReviewAnchor: Codable {
     }
     self.region = region
     self.highlight = highlight
+    self.method = method
     rectangles = selections.flatMap { $0.selectionsByLine().map { $0.bounds(for: page) } }
+  }
+
+  func acceptsArrowTip(_ tip: CGPoint) -> Bool {
+    if let region {
+      let outline = PDFReviewRegion.path(for: region.outline)
+      let edge = outline.copy(strokingWithWidth: 10, lineCap: .round, lineJoin: .round, miterLimit: 1)
+      return outline.contains(tip) || edge.contains(tip)
+    }
+    return rectangles.contains { $0.insetBy(dx: -5, dy: -5).contains(tip) }
+  }
+}
+
+@MainActor
+private enum PDFReviewTextTarget {
+  static func atArrowTip(_ tip: CGPoint, on page: PDFPage) -> PDFSelection? {
+    guard let word = page.selectionForWord(at: tip),
+      word.bounds(for: page).insetBy(dx: -3, dy: -3).contains(tip) else { return nil }
+    return word
+  }
+
+  static func uniqueLine(near note: CGRect, on page: PDFPage) -> PDFSelection? {
+    let reach: CGFloat = 36
+    let area = note.insetBy(dx: -reach, dy: -reach).intersection(page.bounds(for: .cropBox))
+    guard !area.isEmpty else { return nil }
+    let lines = page.selection(for: area)?.selectionsByLine() ?? []
+    let matches = lines.compactMap { line -> (line: PDFSelection, distance: CGFloat)? in
+      let bounds = line.bounds(for: page)
+      guard !bounds.isEmpty else { return nil }
+      let dx = max(0, bounds.minX - note.maxX, note.minX - bounds.maxX)
+      let dy = max(0, bounds.minY - note.maxY, note.minY - bounds.maxY)
+      let distance = hypot(dx, dy)
+      return distance <= reach ? (line, distance) : nil
+    }.sorted { $0.distance < $1.distance }
+    guard let best = matches.first,
+      matches.count == 1 || matches[1].distance - best.distance >= 6 else { return nil }
+    let local = best.line.bounds(for: page)
+    return page.selectionForLine(at: CGPoint(x: local.midX, y: local.midY)) ?? best.line
   }
 }
 
@@ -308,9 +376,10 @@ final class PDFReviewModel: ObservableObject {
   var hasSkillPassage: Bool { skillPassage?.quote.isEmpty == false }
 
   var availableTools: [PDFReviewTool] {
-    if reanchor != nil { return [.circle, .highlight, .select] }
-    if draft != nil { return anchorTool == .highlight ? [.highlight, .write, .erase] : [.write, .erase] }
-    return [.circle, .highlight, .select, .erase]
+    if reanchor != nil { return [.circle, .highlight, .arrow, .select] }
+    if isTutorOpen { return [.write, .erase] }
+    if draft != nil { return [.circle, .highlight, .arrow, .write, .erase] }
+    return [.circle, .highlight, .arrow, .select, .write, .erase]
   }
 
   init(recognition: RecognitionService, store: PDFReviewStore? = nil,
@@ -400,7 +469,7 @@ final class PDFReviewModel: ObservableObject {
       }
       guard !selections.isEmpty else { return nil }
       return PDFReviewAnchor(revision: revision, pageNumber: document.index(for: page) + 1,
-                             page: page, selections: selections)
+                             page: page, selections: selections, method: .selection)
     } ?? []
     selection = anchors.isEmpty ? nil : PDFReviewPassage(anchors: anchors)
   }
@@ -486,7 +555,16 @@ final class PDFReviewModel: ObservableObject {
 
   private func acceptAnchors(_ passage: PDFReviewPassage) {
     guard let reanchor else {
-      mutate { startDraft(PDFReviewComment(passage: passage)) }
+      mutate {
+        if let draft {
+          let explicit = draft.passage.anchors.filter { $0.method != .nearbyText }
+          self.draft?.passage = PDFReviewPassage(anchors: (explicit + passage.anchors).sorted { $0.page < $1.page })
+          tool = .write
+          markHint = nil
+        } else {
+          startDraft(PDFReviewComment(passage: passage))
+        }
+      }
       return
     }
     guard let index = comments.firstIndex(where: { $0.id == reanchor.commentID }),
@@ -518,6 +596,7 @@ final class PDFReviewModel: ObservableObject {
       let writing = strokes.filter { $0.stroke.points.count > 1 }
       guard !writing.isEmpty else { return }
       mutate {
+        if draft == nil { startDraft(PDFReviewComment(passage: PDFReviewPassage(anchors: []))) }
         draft?.ink += writing
         draft?.hasUnreadInk = true
         clearError()
@@ -533,21 +612,23 @@ final class PDFReviewModel: ObservableObject {
         guard let page = document.page(at: item.page - 1),
           let region = PDFReviewRegion(outline: item.stroke.points.map(\.position), page: page) else { return nil }
         return PDFReviewAnchor(revision: revision, pageNumber: item.page, page: page,
-                               selections: region.selections(on: page), region: region)
+                               selections: region.selections(on: page), region: region, method: .circle)
       }
       guard !anchors.isEmpty else { return }
       acceptAnchors(PDFReviewPassage(anchors: anchors))
     case .highlight:
-      var anchors = draft?.passage.anchors ?? []
+      var anchors = draft?.passage.anchors.filter { $0.method != .nearbyText } ?? []
       var foundText = false
       for item in strokes {
         guard let page = document.page(at: item.page - 1) else { continue }
-        let previous = anchors.first { $0.page == item.page }?.highlight
-        guard let highlight = PDFReviewHighlight(stroke: item.stroke, on: page, extending: previous) else { continue }
+        let previous = anchors.first { $0.page == item.page && $0.highlight != nil }
+        guard let highlight = PDFReviewHighlight(stroke: item.stroke, on: page, extending: previous?.highlight) else { continue }
         foundText = true
-        anchors.removeAll { $0.page == item.page }
-        anchors.append(PDFReviewAnchor(revision: revision, pageNumber: item.page, page: page,
-                                       selections: highlight.selections(on: page), highlight: highlight))
+        anchors.removeAll { $0.page == item.page && $0.highlight != nil }
+        var anchor = PDFReviewAnchor(revision: revision, pageNumber: item.page, page: page,
+                                     selections: highlight.selections(on: page), highlight: highlight, method: .highlight)
+        anchor.arrows = previous?.arrows
+        anchors.append(anchor)
       }
       guard foundText else {
         markHint = "Drag over selectable text to highlight it."
@@ -562,8 +643,79 @@ final class PDFReviewModel: ObservableObject {
       } else {
         acceptAnchors(passage)
       }
+    case .arrow:
+      addArrow(strokes, in: document, revision: revision)
     case .erase:
       erase(strokes, revision: revision)
+    }
+  }
+
+  private func addArrow(_ strokes: [PDFReviewPageStroke], in document: PDFDocument, revision: String) {
+    guard strokes.count == 1, let item = strokes.first, let page = document.page(at: item.page - 1),
+      let tail = item.stroke.points.first?.position, let tip = item.stroke.points.last?.position,
+      page.bounds(for: .cropBox).contains(tail), page.bounds(for: .cropBox).contains(tip),
+      let arrow = PDFReviewArrow(tail: tail, tip: tip) else {
+      markHint = "Drag from the note to its target on the same page."
+      return
+    }
+    if let draft {
+      var anchors = draft.passage.anchors
+      let matches = anchors.indices.filter {
+        anchors[$0].page == item.page && anchors[$0].revision == revision
+          && anchors[$0].method != .nearbyText && anchors[$0].acceptsArrowTip(tip)
+      }
+      guard matches.count <= 1 else {
+        markHint = "The arrow points to more than one mark. Move the tip to a single target."
+        return
+      }
+      if let index = matches.first {
+        anchors[index].arrows = (anchors[index].arrows ?? []) + [arrow]
+        mutate {
+          self.draft?.passage = PDFReviewPassage(anchors: anchors)
+          tool = .write
+          markHint = nil
+        }
+        return
+      }
+    }
+    let target = PDFReviewTextTarget.atArrowTip(tip, on: page)
+    var anchor = PDFReviewAnchor(revision: revision, pageNumber: item.page, page: page,
+                                 selections: target.map { [$0] } ?? [], method: .arrow)
+    if anchor.rectangles.isEmpty {
+      let tipBounds = CGRect(x: tip.x - 6, y: tip.y - 6, width: 12, height: 12)
+      anchor.rectangles = [tipBounds.intersection(page.bounds(for: .cropBox))]
+    }
+    anchor.arrows = [arrow]
+    acceptAnchors(PDFReviewPassage(anchors: [anchor]))
+  }
+
+  private func nearbyPassage(for note: PDFReviewComment) -> PDFReviewPassage? {
+    guard note.passage.anchors.isEmpty, let document, let revision else { return nil }
+    let byPage = Dictionary(grouping: note.ink, by: \.page)
+    guard !byPage.isEmpty else { return nil }
+    var anchors: [PDFReviewAnchor] = []
+    for number in byPage.keys.sorted() {
+      let points = byPage[number, default: []].flatMap { $0.stroke.points.map(\.position) }
+      guard points.count >= 2, let page = document.page(at: number - 1) else { return nil }
+      let bounds = PDFReviewRegion.path(for: points, closed: false).boundingBoxOfPath.insetBy(dx: -0.5, dy: -0.5)
+      guard let target = PDFReviewTextTarget.uniqueLine(near: bounds, on: page) else { return nil }
+      let anchor = PDFReviewAnchor(revision: revision, pageNumber: number, page: page,
+                                   selections: [target], method: .nearbyText)
+      guard !anchor.quote.isEmpty else { return nil }
+      anchors.append(anchor)
+    }
+    return PDFReviewPassage(anchors: anchors)
+  }
+
+  func linkNearbyText() {
+    guard !isTranscribing, !isRunningAssistant, let draft, draft.passage.anchors.isEmpty else { return }
+    guard let passage = nearbyPassage(for: draft) else {
+      markHint = "Choose Circle, Highlight, or Arrow to link the note to a specific target."
+      return
+    }
+    mutate {
+      self.draft?.passage = passage
+      markHint = nil
     }
   }
 
@@ -759,6 +911,7 @@ final class PDFReviewModel: ObservableObject {
       mutate {
         self.draft?.text = paragraphs.joined(separator: "\n\n")
         self.draft?.hasUnreadInk = false
+        if let passage = nearbyPassage(for: draft) { self.draft?.passage = passage }
       }
     } catch is CancellationError {
       return
@@ -946,6 +1099,12 @@ final class PDFReviewModel: ObservableObject {
       for (page, mask) in masks {
         for anchor in comment.passage.anchors where comment.tutorSessionID == nil
           && anchor.page == page && anchor.revision == revision {
+          if anchor.arrows?.contains(where: { arrow in
+            arrow.paths.contains { points in
+              mask.intersects(PDFReviewRegion.path(for: points, closed: false).copy(
+                strokingWithWidth: 3, lineCap: .round, lineJoin: .round, miterLimit: 1))
+            }
+          }) == true { erasedComments.insert(comment.id) }
           if let region = anchor.region {
             let border = PDFReviewRegion.path(for: region.outline).copy(
               strokingWithWidth: 2, lineCap: .round, lineJoin: .round, miterLimit: 1)
@@ -1002,7 +1161,7 @@ final class PDFReviewModel: ObservableObject {
       return byPage.keys.sorted().compactMap { number in
         guard let page = document.page(at: number - 1) else { return nil }
         return PDFReviewAnchor(revision: revision, pageNumber: number, page: page,
-                               selections: byPage[number]?.map(\.selection) ?? [])
+                               selections: byPage[number]?.map(\.selection) ?? [], method: anchor.method)
       }
     })
     return comment
@@ -1032,6 +1191,11 @@ final class PDFReviewModel: ObservableObject {
           : "Unresolved target, page \(anchor.page) of PDF SHA-256 \(anchor.revision)"
         lines.append(contentsOf: ["", "### \(label)", ""])
         if let region = anchor.region { lines.append("Marked region: \(region.location) (\(region.extent))") }
+        if anchor.method == .nearbyText { lines.append("Target linked from nearby handwriting.") }
+        for arrow in anchor.arrows ?? [] {
+          let coordinates = String(format: "%.1f, %.1f", arrow.tip.x, arrow.tip.y)
+          lines.append("Arrow tip: (\(coordinates)) in PDF points from the lower-left.")
+        }
         lines.append(contentsOf: anchor.quote.components(separatedBy: .newlines)
           .filter { !$0.isEmpty }.map { "> \($0)" })
       }
@@ -1054,6 +1218,8 @@ final class PDFReviewModel: ObservableObject {
             let rects = anchor.region.map { [$0.bounds] } ?? anchor.rectangles
             return PDFReviewExchange.Target(pdfSHA256: anchor.revision, page: anchor.page,
               resolved: anchor.revision == revision, quote: anchor.quote, region: anchor.region?.extent,
+              method: anchor.method,
+              arrowTipsInPDFPoints: anchor.arrows?.map { PDFReviewAgentInkPoint(x: $0.tip.x, y: $0.tip.y) },
               boundsInPDFPoints: rects.filter { !$0.isNull && !$0.isInfinite && !$0.isEmpty }
                 .map(PDFReviewExchange.Bounds.init))
           })
@@ -1094,7 +1260,7 @@ final class PDFReviewModel: ObservableObject {
           }
         }) else { throw PDFReviewExchangeError.invalidProposal(id) }
       let anchor = PDFReviewAnchor(revision: revision, pageNumber: item.page, page: page,
-                                   selections: page.selection(for: rect).map { [$0] } ?? [], region: region)
+                                   selections: page.selection(for: rect).map { [$0] } ?? [], region: region, method: .agentRegion)
       incoming.append(PDFReviewComment(id: id, passage: PDFReviewPassage(anchors: [anchor]),
                                        agentInk: strokes, text: text))
     }

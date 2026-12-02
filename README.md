@@ -79,7 +79,9 @@ The active implementation plan is tracked in this repository’s GitHub issues. 
 
 The [handwritten PDF review decision](docs/decisions/0001-pdf-review-experiment.md) records the macOS experiment and the path back to the current product if it falls short.
 
-Choose **Open PDF Review** from the WriteIt menu bar. Use **Circle** to draw a loop or box, or drag **Highlight** over selectable text. A box can span the gap between pages and still create one comment. Use **Facing Pages** to review a spread. In **Write**, continue the note on any page. **Transcribe** reads the handwriting in page order. **Erase** removes a handwriting stroke or a whole marked comment, and **Undo** restores the last annotation change.
+Choose **Open PDF Review** from the WriteIt menu bar. Use **Circle** to draw a loop or box, drag **Highlight** over selectable text, or drag an **Arrow** from the note toward a marked region or word on the same page. These tools can add targets to the same draft. A box can span the gap between pages and still create one comment. Use **Facing Pages** to review a spread.
+
+With **Write**, add handwriting to a marked note or start beside PDF text. **Transcribe** reads the handwriting locally in page order and suggests a nearby text line when there is a clear match. Check that target in the sidebar, or draw a mark to choose a different one. Use **Find Nearby Text** to try linking the note before transcription. If several lines are about as close, choose a target explicitly before saving. **Erase** removes a handwriting stroke or a whole marked comment, and **Undo** restores the last annotation change.
 
 Click a feedback item or its page links to jump to its marks. With the earlier review open, use **Open Revision and Carry Feedback** to move confirmed comments to a regenerated PDF. Text that can be matched unambiguously is reattached. For a target that still shows its original page, choose **Re-anchor** and select, highlight, or circle the replacement in the current PDF.
 
@@ -100,7 +102,7 @@ In **Settings → Cleanup → PDF review skills**, enable Socratic Tutor or the 
 
 The tutoring and reader workflows draw on [Jane Street's Socratic Tutor](https://github.com/janestreet/agent_skills/blob/master/socratic-tutor/SKILL.md), [Anthropic's Discernment Nudge](https://github.com/anthropics/skills/blob/main/skills/discernment-nudge/SKILL.md), and [Reader Testing](https://github.com/anthropics/skills/blob/main/skills/doc-coauthoring/SKILL.md#stage-3-reader-testing).
 
-WriteIt saves drafts, ink, and feedback status in encrypted local storage. Reopen the same PDF revision to recover its review. Project exports contain note text, PDF fingerprints, annotation IDs, and target context. Use **Privacy → Delete local data → PDF reviews** to remove the app’s saved reviews.
+WriteIt saves drafts, ink, and feedback status in encrypted local storage. Reopen the same PDF revision to recover its review. Project exports contain the confirmed note, PDF fingerprint, annotation ID, and target text and coordinates, including arrow tips when available. For a figure or image-only page, the mark supplies a page and location. PDF images and raw handwriting stay local. Use **Privacy → Delete local data → PDF reviews** to remove the app’s saved reviews.
 
 HTML and PowerPoint review are tracked in the [annotation backlog](TODO.md).
 

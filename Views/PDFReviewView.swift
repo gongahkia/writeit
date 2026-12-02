@@ -253,6 +253,7 @@ struct PDFReviewView: View {
     switch review.tool {
     case .circle: "Draw a new loop or box around the target."
     case .highlight: "Highlight the replacement text."
+    case .arrow: "Drag an arrow toward the replacement target."
     default: "Select the replacement text on the PDF."
     }
   }
@@ -261,8 +262,9 @@ struct PDFReviewView: View {
     switch review.tool {
     case .circle: "Circle or box the part you want to change."
     case .highlight: "Drag over the text you want to highlight."
+    case .arrow: "Drag from where your note goes toward the target."
     case .select: "Select a passage in the PDF."
-    case .write: "Write on the page."
+    case .write: "Write near a passage, then transcribe and check the linked text."
     case .erase: "Drag over ink or a mark to erase it."
     }
   }
@@ -508,16 +510,29 @@ private struct PDFCommentEditor: View {
       if draft.passage.quote.isEmpty, let region = draft.passage.anchors.first?.region {
         Text("Marked region · \(region.location)").font(.caption).foregroundStyle(.secondary)
       }
+      if draft.passage.anchors.contains(where: { $0.method == .nearbyText }) {
+        Text("Check the nearby text linked to this note. Draw an explicit mark to change the target.")
+          .font(.caption).foregroundStyle(.secondary)
+      }
 
-      if review.tool == .erase {
+      if let markHint = review.markHint {
+        Text(markHint).foregroundStyle(.secondary)
+      } else if review.tool == .erase {
         Text("Drag over ink or a mark to erase it.").foregroundStyle(.secondary)
       } else if review.tool == .highlight {
-        Text(review.markHint ?? "Highlight more text, then choose Write.")
-          .foregroundStyle(.secondary)
+        Text("Highlight more text, then choose Write.").foregroundStyle(.secondary)
+      } else if review.tool == .arrow {
+        Text("Drag from your note toward a mark or passage on this page.").foregroundStyle(.secondary)
+      } else if review.tool == .circle {
+        Text("Circle a target for this note.").foregroundStyle(.secondary)
       } else if draft.ink.isEmpty {
         Text(review.isTutorOpen ? "Write your answer on the PDF or type below." :
           "Write your comment directly on the PDF. You can continue on another page.")
           .foregroundStyle(.secondary)
+      }
+
+      if draft.passage.anchors.isEmpty && !draft.ink.isEmpty {
+        Button("Find Nearby Text", action: review.linkNearbyText).disabled(review.isTranscribing)
       }
 
       HStack {
@@ -667,6 +682,18 @@ final class PDFReviewDocumentView: PDFView, @preconcurrency PDFPageOverlayViewPr
     self.gesture = nil
     defer { invalidateOverlays() }
     guard let document, let documentView, !gesture.points.isEmpty else { return }
+    if gesture.tool == .arrow {
+      let start = gesture.points[0].position
+      let end = gesture.points[gesture.points.count - 1].position
+      if let page = page(for: convert(start, from: documentView), nearest: false),
+        self.page(for: convert(end, from: documentView), nearest: false) === page {
+        let stroke = InkStroke(id: gesture.id, points: pointsOnPage(gesture.points, page: page))
+        review.addStroke(stroke, to: page, tool: .arrow, draftID: gesture.draftID)
+      } else {
+        review.addGesture([], closed: false, tool: .arrow, draftID: gesture.draftID)
+      }
+      return
+    }
     let points = gesture.points.map(\.position)
     let bounds = gesture.points.count == 1
       ? CGRect(origin: points[0], size: .zero).insetBy(dx: -1, dy: -1)
@@ -799,6 +826,7 @@ final class PDFReviewPageInkView: NSView {
             NSBezierPath(roundedRect: bounds.insetBy(dx: -1, dy: 0), xRadius: 2, yRadius: 2).fill()
           }
         }
+        for arrow in anchor.arrows ?? [] { drawArrow(arrow, in: pdfView) }
       }
       for item in annotation.ink where item.page == pageNumber { drawInk(item.stroke.points, in: pdfView) }
     }
@@ -826,6 +854,9 @@ final class PDFReviewPageInkView: NSView {
     case .highlight:
       drawPath(points.map { CGPoint(x: $0.x, y: $0.y) },
                color: NSColor.systemYellow.withAlphaComponent(0.4), width: 12 * pdfView.scaleFactor, in: pdfView)
+    case .arrow:
+      if let tail = points.first?.position, let tip = points.last?.position,
+        let arrow = PDFReviewArrow(tail: tail, tip: tip) { drawArrow(arrow, in: pdfView) }
     case .write:
       drawInk(points, in: pdfView)
     case .erase:
@@ -834,6 +865,10 @@ final class PDFReviewPageInkView: NSView {
     case .select:
       break
     }
+  }
+
+  private func drawArrow(_ arrow: PDFReviewArrow, in pdfView: PDFView) {
+    for points in arrow.paths { drawPath(points, color: .systemOrange, width: 2, in: pdfView) }
   }
 
   private func drawAgentMark(_ mark: PDFReviewComment, at anchor: PDFReviewAnchor, pending: Bool, in pdfView: PDFView) {

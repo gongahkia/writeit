@@ -12,7 +12,7 @@ Try an opt-in PDF review mode in the macOS app. The default workflow is system-w
 2. Handwrite a comment across one or more pages. Reuse WriteIt’s on-device Apple Vision pipeline to read the comment ink in page order and show the transcription for correction. Undo restores the previous annotation state. Erase removes a stroke or an entire marked comment.
 3. Hand off the confirmed text to the agent working on the source. Include the document name, PDF fingerprint, annotation ID, and each page’s enclosed quote or marked position. Keep the ink and page images on the Mac.
 
-The mark identifies the target. The written comment supplies the instruction.
+The mark identifies the target. A circle or highlight captures a quote or region. An arrow points to a mark, word, or page location. Nearby handwriting can be linked to a clear match in the PDF text layer, with explicit marking available when several passages are close. The written comment supplies the instruction. WriteIt resolves these links on-device and hands off text and positions so the model can act without interpreting a rendered page.
 
 Encrypted reviews are saved by exact PDF fingerprint, independently of the PDF file name. When carrying confirmed feedback to a revision, WriteIt reattaches excerpts with an unambiguous text match and keeps unresolved anchors tied to their original PDF. Drafts and freehand ink remain recoverable on the original revision.
 

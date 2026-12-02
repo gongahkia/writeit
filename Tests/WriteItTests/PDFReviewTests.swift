@@ -274,7 +274,7 @@ struct PDFReviewTests {
     #expect(review.feedbackText()?.contains("> First\n> Second line\n\nShorten this") == true)
   }
 
-  @Test("The PDF page receives circle, highlight, and handwriting gestures at a zoomed scale")
+  @Test("The PDF page receives circle, highlight, arrow, and handwriting gestures at a zoomed scale")
   func routesPointerStrokesThroughPDFView() throws {
     let url = try makePDF(pages: ["First passage"])
     defer { try? FileManager.default.removeItem(at: url) }
@@ -303,6 +303,14 @@ struct PDFReviewTests {
     #expect(abs(point.x - 30) < 0.01)
     #expect(abs(point.y - 200) < 0.01)
 
+    review.chooseTool(.arrow)
+    try sendStroke([CGPoint(x: 30, y: 200), CGPoint(x: 50, y: 247)], page: page, surface: surface, window: window)
+    let arrow = try #require(review.draft?.passage.anchors.first?.arrows?.first)
+    #expect(abs(arrow.tip.x - 50) < 0.01)
+    #expect(abs(arrow.tip.y - 247) < 0.01)
+    #expect(review.draft?.passage.anchors.count == 1)
+    #expect(review.draft?.ink.count == 1)
+
     review.cancelComment()
     review.chooseTool(.highlight)
     try sendStroke([CGPoint(x: 40, y: 247), CGPoint(x: 100, y: 247)],
@@ -312,6 +320,68 @@ struct PDFReviewTests {
     try sendStroke([CGPoint(x: 30, y: 200), CGPoint(x: 75, y: 190)],
                    page: page, surface: surface, window: window)
     #expect(review.draft?.ink.count == 1)
+  }
+
+  @Test("An arrow to PDF text exports the confirmed note, word and tip coordinates")
+  func exportsArrowTarget() throws {
+    let pdf = try makePDF(pages: ["First passage"])
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer {
+      try? FileManager.default.removeItem(at: pdf)
+      try? FileManager.default.removeItem(at: directory)
+    }
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let review = makeReview()
+    review.open(pdf)
+    let page = try #require(review.document?.page(at: 0))
+    review.chooseTool(.arrow)
+    let tip = CGPoint(x: 52, y: 247)
+    review.addStroke(stroke([CGPoint(x: 120, y: 196), tip]), to: page, tool: .arrow, draftID: nil)
+    #expect(review.draft?.passage.quote == "First")
+    #expect(review.draft?.ink.isEmpty == true)
+    review.updateCommentText("Spell this out.")
+    review.saveComment()
+    #expect(review.feedbackText()?.contains("Arrow tip: (52.0, 247.0)") == true)
+    let bundle = try review.exportFeedback(to: directory)
+    let data = try Data(contentsOf: bundle.appendingPathComponent("feedback.json"))
+    let json = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+    let items = try #require(json["comments"] as? [[String: Any]])
+    let target = try #require((items.first?["targets"] as? [[String: Any]])?.first)
+    #expect(items.first?["instruction"] as? String == "Spell this out.")
+    #expect(target["method"] as? String == "arrow")
+    #expect(target["quote"] as? String == "First")
+    #expect(target["arrowTipsInPDFPoints"] as? [[String: Double]] == [["x": 52, "y": 247]])
+    #expect(target["ink"] == nil && items.first?["ink"] == nil)
+  }
+
+  @Test("Nearby handwriting links to a clear line and waits for an explicit mark when ambiguous", arguments: [false, true])
+  func linksNearbyHandwriting(ambiguous: Bool) async throws {
+    let pdf = try makePDF(pages: ["First passage\nSecond line"])
+    defer { try? FileManager.default.removeItem(at: pdf) }
+    let review = makeReview()
+    review.open(pdf)
+    let page = try #require(review.document?.page(at: 0))
+    let selection = try #require(page.selection(for: page.bounds(for: .cropBox)))
+    let lines = selection.selectionsByLine().map { $0.bounds(for: page) }.sorted { $0.midY > $1.midY }
+    try #require(lines.count == 2)
+    let y = ambiguous ? (lines[0].minY + lines[1].maxY) / 2 : lines[0].maxY + 12
+    review.chooseTool(.write)
+    review.addStroke(stroke([CGPoint(x: 42, y: y), CGPoint(x: 86, y: y)]), to: page, tool: .write, draftID: nil)
+    let draftID = try #require(review.draft?.id)
+    await review.transcribe(language: .english, style: .default)
+    #expect(review.draft?.text == "Shorten this")
+    if ambiguous {
+      #expect(review.draft?.passage.anchors.isEmpty == true)
+      review.saveComment()
+      #expect(review.comments.isEmpty)
+      review.chooseTool(.highlight)
+      review.addStroke(stroke([CGPoint(x: 40, y: 247), CGPoint(x: 65, y: 247)]), to: page, tool: .highlight, draftID: draftID)
+      #expect(review.draft?.passage.anchors.first?.method == .highlight)
+    } else {
+      #expect(review.draft?.passage.quote == "First passage")
+      #expect(review.draft?.passage.anchors.first?.method == .nearbyText)
+    }
+    #expect(review.draft?.id == draftID && review.draft?.canSave == true)
   }
 
   @Test("One box across a page gutter produces one annotation and accepts notes on both pages",

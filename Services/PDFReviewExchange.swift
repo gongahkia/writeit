@@ -100,6 +100,8 @@ struct PDFReviewExchange {
     let resolved: Bool
     let quote: String
     let region: String?
+    let method: PDFReviewTargetMethod?
+    let arrowTipsInPDFPoints: [PDFReviewAgentInkPoint]?
     let boundsInPDFPoints: [Bounds]
   }
 
@@ -135,7 +137,7 @@ struct PDFReviewExchange {
 
       Address open feedback with a resolved target. Use `needsClarification` when the target or instruction is unclear. Use `addressed` once you have made the change. Leave verified items alone.
 
-      Target pages are one-based. `boundsInPDFPoints` uses PDF page space with its origin at the lower-left. Use the quoted text and page fingerprint to confirm the target.
+      Target pages are one-based. `boundsInPDFPoints` and `arrowTipsInPDFPoints` use PDF page space with its origin at the lower-left. Use the quoted text, linking method, and page fingerprint to confirm the target. An empty quote identifies a region by coordinates.
 
       Save a `response.json` using this structure. Include only items you worked on and copy their exact `annotationID` values from `feedback.json`.
 
