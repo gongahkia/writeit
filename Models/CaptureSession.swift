@@ -126,12 +126,17 @@ final class CaptureSession: ObservableObject {
 
   func renderedImageData(style: InkStyle = .default) -> Data? {
     guard inputValidationMessage() == nil else { return nil }
-    return renderedImage(style: style)?.tiffRepresentation
+    return Self.renderedImageData(strokes: strokes, canvasSize: canvasSize, style: style)
   }
 
   func renderedPNGData(style: InkStyle = .default) -> Data? {
     guard inputValidationMessage() == nil else { return nil }
-    return renderedImage(style: style)?.representation(using: .png, properties: [:])
+    return Self.renderedImage(strokes: strokes, canvasSize: canvasSize, style: style)?
+      .representation(using: .png, properties: [:])
+  }
+
+  static func renderedImageData(strokes: [InkStroke], canvasSize: CGSize, style: InkStyle) -> Data? {
+    renderedImage(strokes: strokes, canvasSize: canvasSize, style: style)?.tiffRepresentation
   }
 
   func exportedInkData(
@@ -158,7 +163,7 @@ final class CaptureSession: ObservableObject {
     onFirstStrokeAccepted?(duration)
   }
 
-  private func renderedImage(style: InkStyle) -> NSBitmapImageRep? {
+  private static func renderedImage(strokes: [InkStroke], canvasSize: CGSize, style: InkStyle) -> NSBitmapImageRep? {
     guard !strokes.isEmpty, canvasSize.width > 0, canvasSize.height > 0 else { return nil }
     let output = InkRasterLayout.outputSize(for: canvasSize)
     let pixels = InkRasterLayout.pixelSize(for: canvasSize)

@@ -2,6 +2,7 @@ import Foundation
 
 enum LocalDataCategory: String, CaseIterable, Hashable, Identifiable {
   case history
+  case pdfReviews
   case models
   case diagnostics
   case metrics
@@ -11,6 +12,7 @@ enum LocalDataCategory: String, CaseIterable, Hashable, Identifiable {
   var title: String {
     switch self {
     case .history: "History"
+    case .pdfReviews: "PDF reviews"
     case .models: "Downloaded models"
     case .diagnostics: "Diagnostic logs"
     case .metrics: "Anonymous metrics"
@@ -20,6 +22,7 @@ enum LocalDataCategory: String, CaseIterable, Hashable, Identifiable {
   var detail: String {
     switch self {
     case .history: "Recognized text and retained ink"
+    case .pdfReviews: "Saved drafts, ink, and feedback"
     case .models: "Downloaded model assets and paused downloads"
     case .diagnostics: "App-owned local diagnostic files"
     case .metrics: "Locally queued anonymous lifecycle events"

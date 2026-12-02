@@ -1,0 +1,834 @@
+import AppKit
+import Combine
+import CryptoKit
+import PDFKit
+
+enum PDFReviewTool: String, Codable, Identifiable {
+  case circle, highlight, select, write, erase
+
+  var id: Self { self }
+}
+
+struct PDFReviewPassage: Codable {
+  let anchors: [PDFReviewAnchor]
+
+  var quote: String { anchors.map(\.quote).filter { !$0.isEmpty }.joined(separator: "\n") }
+  var pageNumbers: [Int] { Set(anchors.map(\.page)).sorted() }
+
+  var pageLabel: String {
+    let label = pageNumbers.count == 1 ? "Page" : "Pages"
+    return "\(label) \(pageNumbers.map(String.init).joined(separator: ", "))"
+  }
+}
+
+struct PDFReviewComment: Codable, Identifiable {
+  var id = UUID()
+  var passage: PDFReviewPassage
+  var originalRevision: String?
+  var carriedFromRevision: String?
+  var agentReply: PDFReviewAgentUpdate?
+  var agentReplyRevision: String?
+  var reviewerVerified: Bool?
+  var ink: [PDFReviewPageStroke] = []
+  var text = ""
+  var hasUnreadInk = false
+
+  var canSave: Bool { !hasUnreadInk && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+  var reviewState: PDFReviewState {
+    if reviewerVerified == true { return .verified }
+    switch agentReply?.status {
+    case .addressed: return .agentAddressed
+    case .needsClarification: return .needsClarification
+    case nil: return .open
+    }
+  }
+}
+
+struct PDFReviewJump {
+  let id = UUID()
+  let page: Int
+  let bounds: CGRect?
+}
+
+struct PDFReviewReanchor {
+  let commentID: UUID
+  let anchorIndex: Int
+  let previousTool: PDFReviewTool
+}
+
+struct PDFReviewPageStroke: Codable {
+  let page: Int
+  let stroke: InkStroke
+}
+
+extension InkPoint {
+  var position: CGPoint { CGPoint(x: x, y: y) }
+
+  func placed(at position: CGPoint) -> InkPoint {
+    InkPoint(x: position.x, y: position.y, pressure: pressure, timestamp: timestamp, inputSource: inputSource)
+  }
+}
+
+struct PDFReviewAnchor: Codable {
+  let revision: String
+  let page: Int
+  let excerpts: [PDFReviewExcerpt]
+  var region: PDFReviewRegion? = nil
+  var highlight: PDFReviewHighlight? = nil
+  var rectangles: [CGRect] = []
+
+  var quote: String { excerpts.map(\.text).joined(separator: "\n") }
+
+  @MainActor
+  init(revision: String, pageNumber: Int, page: PDFPage, selections: [PDFSelection],
+       region: PDFReviewRegion? = nil, highlight: PDFReviewHighlight? = nil) {
+    self.revision = revision
+    self.page = pageNumber
+    excerpts = selections.flatMap { selection in
+      (0..<selection.numberOfTextRanges(on: page)).compactMap { index in
+        guard let range = page.selection(for: selection.range(at: index, on: page)) else { return nil }
+        return PDFReviewExcerpt(selection: range, page: page)
+      }
+    }
+    self.region = region
+    self.highlight = highlight
+    rectangles = selections.flatMap { $0.selectionsByLine().map { $0.bounds(for: page) } }
+  }
+}
+
+struct PDFReviewHighlight: Codable {
+  let wordRanges: Set<NSRange>
+  let rectangles: [CGRect]
+
+  init?(stroke: InkStroke, on page: PDFPage, extending previous: PDFReviewHighlight?) {
+    guard let text = page.string as NSString? else { return nil }
+    var hits = Set<NSRange>()
+    for (start, end) in zip(stroke.points, stroke.points.dropFirst()) {
+      let dx = end.x - start.x
+      let dy = end.y - start.y
+      let distance = hypot(dx, dy)
+      guard distance.isFinite, distance > 0 else { continue }
+      let steps = max(1, Int(min(256, ceil(distance / 2))))
+      for step in 0...steps {
+        let fraction = CGFloat(step) / CGFloat(steps)
+        let point = CGPoint(x: start.x + dx * fraction, y: start.y + dy * fraction)
+        guard let word = page.selectionForWord(at: point),
+          word.bounds(for: page).insetBy(dx: 0, dy: -1).contains(point),
+          let string = word.string, !string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { continue }
+        for index in 0..<word.numberOfTextRanges(on: page) {
+          hits.insert(word.range(at: index, on: page))
+        }
+      }
+    }
+    guard !hits.isEmpty else { return nil }
+    let ranges = hits.union(previous?.wordRanges ?? [])
+    self.wordRanges = ranges
+    self.rectangles = Self.coalesced(ranges, in: text).compactMap { page.selection(for: $0) }
+      .flatMap { $0.selectionsByLine().map { $0.bounds(for: page) } }
+  }
+
+  func selections(on page: PDFPage) -> [PDFSelection] {
+    guard let text = page.string as NSString? else { return [] }
+    return Self.coalesced(wordRanges, in: text).compactMap { page.selection(for: $0) }
+  }
+
+  private static func coalesced(_ ranges: Set<NSRange>, in text: NSString) -> [NSRange] {
+    var spans: [NSRange] = []
+    for range in ranges.sorted(by: { $0.location < $1.location }) {
+      guard let last = spans.last else {
+        spans.append(range)
+        continue
+      }
+      let lastEnd = NSMaxRange(last)
+      if range.location <= lastEnd || (range.location <= text.length && text.substring(
+        with: NSRange(location: lastEnd, length: range.location - lastEnd)
+      ).trimmingCharacters(in: .whitespaces).isEmpty) {
+        spans[spans.count - 1] = NSUnionRange(last, range)
+      } else {
+        spans.append(range)
+      }
+    }
+    return spans
+  }
+}
+
+struct PDFReviewRegion: Codable {
+  let outline: [CGPoint]
+  let bounds: CGRect
+  let location: String
+  let extent: String
+
+  static func isClosed(_ points: [CGPoint], scale: CGFloat = 1) -> Bool {
+    guard scale > 0 else { return false }
+    let points = points.map { CGPoint(x: $0.x / scale, y: $0.y / scale) }
+    guard points.count >= 5, let first = points.first, let last = points.last else { return false }
+    let bounds = path(for: points).boundingBoxOfPath
+    guard bounds.width >= 10, bounds.height >= 8 else { return false }
+    let gap = hypot(first.x - last.x, first.y - last.y)
+    guard gap <= min(26, max(8, hypot(bounds.width, bounds.height) * 0.13)) else { return false }
+    let doubledArea = zip(points, points.dropFirst() + [first]).reduce(CGFloat.zero) { area, pair in
+      area + pair.0.x * pair.1.y - pair.1.x * pair.0.y
+    }
+    return abs(doubledArea) >= bounds.width * bounds.height * 0.56
+  }
+
+  static func path(for points: [CGPoint], closed: Bool = true) -> CGPath {
+    let path = CGMutablePath()
+    if !points.isEmpty { path.addLines(between: points) }
+    if closed { path.closeSubpath() }
+    return path
+  }
+
+  init?(outline points: [CGPoint], page: PDFPage) {
+    let pageBounds = page.bounds(for: .cropBox)
+    let clipped = Self.path(for: points).intersection(CGPath(rect: pageBounds, transform: nil))
+    let bounds = clipped.boundingBoxOfPath
+    guard !clipped.isEmpty, bounds.width > 0, bounds.height > 0 else { return nil }
+    let start = Self.upright(CGPoint(x: pageBounds.minX, y: pageBounds.minY), rotation: page.rotation)
+    let end = Self.upright(CGPoint(x: pageBounds.maxX, y: pageBounds.maxY), rotation: page.rotation)
+    let center = Self.upright(CGPoint(x: bounds.midX, y: bounds.midY), rotation: page.rotation)
+    let width = abs(end.x - start.x)
+    let height = abs(end.y - start.y)
+    guard width > 0, height > 0 else { return nil }
+    func percentages(_ point: CGPoint) -> (x: Int, y: Int) {
+      let x = Int((100 * (point.x - min(start.x, end.x)) / width).rounded()).clamped(to: 0...100)
+      let y = Int((100 * (point.y - min(start.y, end.y)) / height).rounded()).clamped(to: 0...100)
+      return (x, y)
+    }
+    let (x, y) = percentages(center)
+    let a = percentages(Self.upright(CGPoint(x: bounds.minX, y: bounds.minY), rotation: page.rotation))
+    let b = percentages(Self.upright(CGPoint(x: bounds.maxX, y: bounds.maxY), rotation: page.rotation))
+    self.outline = points
+    self.bounds = bounds
+    self.location = "\(x)% from the left, \(y)% from the top"
+    self.extent = "left \(min(a.x, b.x))–\(max(a.x, b.x))%, top \(min(a.y, b.y))–\(max(a.y, b.y))%"
+  }
+
+  func selections(on page: PDFPage) -> [PDFSelection] {
+    let path = Self.path(for: outline)
+    return (page.selection(for: bounds)?.selectionsByLine() ?? []).filter { line in
+      let rect = line.bounds(for: page)
+      return path.contains(CGPoint(x: rect.midX, y: rect.midY))
+    }
+  }
+
+  static func upright(_ point: CGPoint, rotation: Int) -> CGPoint {
+    switch (rotation % 360 + 360) % 360 {
+    case 90: CGPoint(x: point.y, y: point.x)
+    case 180: CGPoint(x: -point.x, y: point.y)
+    case 270: CGPoint(x: -point.y, y: -point.x)
+    default: CGPoint(x: point.x, y: -point.y)
+    }
+  }
+}
+
+private extension Int {
+  func clamped(to range: ClosedRange<Int>) -> Int { Swift.min(range.upperBound, Swift.max(range.lowerBound, self)) }
+}
+
+@MainActor
+final class PDFReviewModel: ObservableObject {
+  @Published private(set) var document: PDFDocument?
+  @Published private(set) var documentURL: URL?
+  @Published private(set) var selection: PDFReviewPassage?
+  @Published private(set) var draft: PDFReviewComment?
+  @Published private(set) var comments: [PDFReviewComment] = []
+  @Published private(set) var isTranscribing = false
+  @Published private(set) var errorMessage: String?
+  @Published private(set) var storageMessage: String?
+  @Published private(set) var markHint: String?
+  @Published private(set) var tool: PDFReviewTool = .circle
+  @Published private(set) var sourceReference = ""
+  @Published private(set) var revision: String?
+  @Published private(set) var canUndo = false
+  @Published private(set) var jump: PDFReviewJump?
+  @Published private(set) var reanchor: PDFReviewReanchor?
+
+  private let recognition: RecognitionService
+  private let store: PDFReviewStore?
+  private var anchorTool: PDFReviewTool = .circle
+  private var undoStack: [PDFReviewSnapshot] = []
+  private var generation: UUID?
+  private var hasUnsavedChanges = false
+  private var recognitionRequestID: UUID?
+
+  var availableTools: [PDFReviewTool] {
+    if reanchor != nil { return [.circle, .highlight, .select] }
+    if draft != nil { return anchorTool == .highlight ? [.highlight, .write, .erase] : [.write, .erase] }
+    return [.circle, .highlight, .select, .erase]
+  }
+
+  init(recognition: RecognitionService, store: PDFReviewStore? = nil) {
+    self.recognition = recognition
+    self.store = store
+  }
+
+  func open(_ url: URL, carryingFeedback: Bool = false) {
+    if hasUnsavedChanges { persist() }
+    guard !hasUnsavedChanges else { return }
+    guard let bytes = try? Data(contentsOf: url), let opened = PDFDocument(data: bytes) else {
+      errorMessage = "This file could not be opened as a PDF."
+      return
+    }
+    guard !opened.isLocked else {
+      errorMessage = "Unlock the PDF before opening it for review."
+      return
+    }
+    guard opened.pageCount > 0 else {
+      errorMessage = "This PDF has no pages to review."
+      return
+    }
+    let fingerprint = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+    let recovered: PDFReviewArchive?
+    do { recovered = try store?.load(revision: fingerprint) }
+    catch {
+      errorMessage = error.localizedDescription
+      return
+    }
+    let prior = carryingFeedback && revision != fingerprint ? comments : []
+    let previousRevision = revision
+    invalidateRecognition()
+    documentURL = url
+    document = opened
+    revision = fingerprint
+    generation = recovered?.generation
+    selection = nil
+    jump = nil
+    reanchor = nil
+    undoStack = []
+    canUndo = false
+    clearError()
+    markHint = nil
+    restore(recovered?.snapshot ?? PDFReviewSnapshot())
+    let existingIDs = Set(comments.map(\.id))
+    let additions = prior.filter { !existingIDs.contains($0.id) }
+    if let previousRevision, !additions.isEmpty {
+      mutate {
+        comments += additions.map { reattach($0, in: opened, revision: fingerprint, from: previousRevision) }
+      }
+    }
+  }
+
+  func chooseTool(_ tool: PDFReviewTool) {
+    guard !isTranscribing, availableTools.contains(tool) else { return }
+    self.tool = tool
+    markHint = nil
+    if draft != nil { persist() }
+  }
+
+  func select(_ pdfSelection: PDFSelection?, in document: PDFDocument) {
+    guard document === self.document, let revision else { return }
+    let anchors = pdfSelection?.pages.compactMap { page -> PDFReviewAnchor? in
+      let selections = (0..<(pdfSelection?.numberOfTextRanges(on: page) ?? 0)).compactMap { index in
+        pdfSelection.map { $0.range(at: index, on: page) }.flatMap { page.selection(for: $0) }
+      }
+      guard !selections.isEmpty else { return nil }
+      return PDFReviewAnchor(revision: revision, pageNumber: document.index(for: page) + 1,
+                             page: page, selections: selections)
+    } ?? []
+    selection = anchors.isEmpty ? nil : PDFReviewPassage(anchors: anchors)
+  }
+
+  func startComment() {
+    guard draft == nil, reanchor == nil, let selection else { return }
+    mutate { startDraft(PDFReviewComment(passage: selection)) }
+  }
+
+  func jumpToAnchor(commentID: UUID, index: Int) {
+    guard let comment = comments.first(where: { $0.id == commentID }),
+      comment.passage.anchors.indices.contains(index) else { return }
+    let anchor = comment.passage.anchors[index]
+    guard anchor.revision == revision else { return }
+    let rect = anchor.region?.bounds ?? anchor.rectangles.reduce(CGRect.null) { $0.union($1) }
+    jump = PDFReviewJump(page: anchor.page, bounds: rect.isNull || rect.isEmpty ? nil : rect)
+  }
+
+  func beginReanchoring(commentID: UUID, index: Int) {
+    guard draft == nil, reanchor == nil,
+      let comment = comments.first(where: { $0.id == commentID }),
+      comment.passage.anchors.indices.contains(index),
+      comment.passage.anchors[index].revision != revision else { return }
+    reanchor = PDFReviewReanchor(commentID: commentID, anchorIndex: index, previousTool: tool)
+    tool = .select
+    selection = nil
+    markHint = nil
+  }
+
+  func cancelReanchoring() {
+    guard let reanchor else { return }
+    self.reanchor = nil
+    tool = reanchor.previousTool
+    selection = nil
+    markHint = nil
+  }
+
+  func useSelectionForReanchor() {
+    guard reanchor != nil, let selection else { return }
+    acceptAnchors(selection)
+  }
+
+  private func acceptAnchors(_ passage: PDFReviewPassage) {
+    guard let reanchor else {
+      mutate { startDraft(PDFReviewComment(passage: passage)) }
+      return
+    }
+    guard let index = comments.firstIndex(where: { $0.id == reanchor.commentID }),
+      comments[index].passage.anchors.indices.contains(reanchor.anchorIndex) else { return }
+    cancelReanchoring()
+    mutate {
+      var anchors = comments[index].passage.anchors
+      anchors.replaceSubrange(reanchor.anchorIndex...reanchor.anchorIndex, with: passage.anchors)
+      comments[index].passage = PDFReviewPassage(anchors: anchors)
+    }
+    jumpToAnchor(commentID: reanchor.commentID, index: reanchor.anchorIndex)
+  }
+
+  func addStroke(_ stroke: InkStroke, to page: PDFPage, tool: PDFReviewTool, draftID: UUID?) {
+    guard let document, page.document === document else { return }
+    let index = document.index(for: page)
+    guard (0..<document.pageCount).contains(index) else { return }
+    let closed = tool == .circle && PDFReviewRegion.isClosed(stroke.points.map(\.position))
+    addGesture([PDFReviewPageStroke(page: index + 1, stroke: stroke)], closed: closed, tool: tool, draftID: draftID)
+  }
+
+  func addGesture(_ strokes: [PDFReviewPageStroke], closed: Bool, tool: PDFReviewTool, draftID: UUID?) {
+    guard let document, let revision, !isTranscribing, draft?.id == draftID, self.tool == tool else { return }
+    switch tool {
+    case .select:
+      return
+    case .write:
+      let writing = strokes.filter { $0.stroke.points.count > 1 }
+      guard !writing.isEmpty else { return }
+      mutate {
+        draft?.ink += writing
+        draft?.hasUnreadInk = true
+        clearError()
+      }
+    case .circle:
+      guard closed else {
+        if strokes.contains(where: { $0.stroke.points.count > 2 }) {
+          markHint = "Draw a loop or box around what you want to comment on."
+        }
+        return
+      }
+      let anchors = strokes.compactMap { item -> PDFReviewAnchor? in
+        guard let page = document.page(at: item.page - 1),
+          let region = PDFReviewRegion(outline: item.stroke.points.map(\.position), page: page) else { return nil }
+        return PDFReviewAnchor(revision: revision, pageNumber: item.page, page: page,
+                               selections: region.selections(on: page), region: region)
+      }
+      guard !anchors.isEmpty else { return }
+      acceptAnchors(PDFReviewPassage(anchors: anchors))
+    case .highlight:
+      var anchors = draft?.passage.anchors ?? []
+      var foundText = false
+      for item in strokes {
+        guard let page = document.page(at: item.page - 1) else { continue }
+        let previous = anchors.first { $0.page == item.page }?.highlight
+        guard let highlight = PDFReviewHighlight(stroke: item.stroke, on: page, extending: previous) else { continue }
+        foundText = true
+        anchors.removeAll { $0.page == item.page }
+        anchors.append(PDFReviewAnchor(revision: revision, pageNumber: item.page, page: page,
+                                       selections: highlight.selections(on: page), highlight: highlight))
+      }
+      guard foundText else {
+        markHint = "Drag over selectable text to highlight it."
+        return
+      }
+      let passage = PDFReviewPassage(anchors: anchors.sorted { $0.page < $1.page })
+      if draft != nil {
+        mutate {
+          draft?.passage = passage
+          markHint = nil
+        }
+      } else {
+        acceptAnchors(passage)
+      }
+    case .erase:
+      erase(strokes, revision: revision)
+    }
+  }
+
+  private func startDraft(_ comment: PDFReviewComment) {
+    clearError()
+    markHint = nil
+    anchorTool = tool
+    draft = comment
+    tool = .write
+  }
+
+  func clearInk() {
+    guard !isTranscribing, draft?.ink.isEmpty == false else { return }
+    mutate {
+      draft?.ink.removeAll()
+      draft?.hasUnreadInk = false
+      clearError()
+    }
+  }
+
+  func updateCommentText(_ text: String) {
+    guard !isTranscribing else { return }
+    draft?.text = text
+    draft?.hasUnreadInk = false
+    persist()
+  }
+
+  func updateSourceReference(_ text: String) {
+    sourceReference = text
+    persist()
+  }
+
+  func transcribe(language: RecognitionLanguage, style: InkStyle) async {
+    guard let draft, let document, !isTranscribing else { return }
+    let groups = Dictionary(grouping: draft.ink, by: \.page)
+    guard !groups.isEmpty else {
+      errorMessage = "Write a comment on the page before transcribing."
+      return
+    }
+    let requestID = UUID()
+    clearError()
+    recognitionRequestID = requestID
+    isTranscribing = true
+    defer {
+      if recognitionRequestID == requestID { invalidateRecognition() }
+    }
+    do {
+      var paragraphs: [String] = []
+      for pageNumber in groups.keys.sorted() {
+        guard let page = document.page(at: pageNumber - 1),
+          let image = Self.noteImage(strokes: (groups[pageNumber] ?? []).map(\.stroke),
+                                     rotation: page.rotation, style: style)
+        else { throw RecognitionError.invalidImage }
+        do {
+          let recognized = try await recognition.recognizeWithVision(
+            RecognitionRequest(imageData: image, language: language)
+          )
+          try Task.checkCancellation()
+          guard recognitionRequestID == requestID else { return }
+          guard !recognized.text.isEmpty else { throw RecognitionError.noText }
+          paragraphs.append(recognized.text)
+        } catch let error as RecognitionError where groups.count > 1 {
+          throw RecognitionError.failed("Page \(pageNumber): \(error.localizedDescription)")
+        }
+      }
+      mutate {
+        self.draft?.text = paragraphs.joined(separator: "\n\n")
+        self.draft?.hasUnreadInk = false
+      }
+    } catch is CancellationError {
+      return
+    } catch {
+      guard recognitionRequestID == requestID else { return }
+      errorMessage = error.localizedDescription
+    }
+  }
+
+  private static func noteImage(strokes: [InkStroke], rotation: Int, style: InkStyle) -> Data? {
+    let upright = strokes.map { stroke in
+      InkStroke(points: stroke.points.map { point in
+        let position = PDFReviewRegion.upright(CGPoint(x: point.x, y: point.y), rotation: rotation)
+        return InkPoint(x: position.x, y: position.y, pressure: point.pressure,
+                        timestamp: point.timestamp, inputSource: point.inputSource)
+      })
+    }
+    let points = upright.flatMap(\.points)
+    guard let left = points.map(\.x).min(), let right = points.map(\.x).max(),
+      let top = points.map(\.y).min(), let bottom = points.map(\.y).max() else { return nil }
+    let padding: CGFloat = 14
+    let cropped = upright.map { stroke in
+      InkStroke(points: stroke.points.map { point in
+        var point = point
+        point.x += padding - left
+        point.y += padding - top
+        return point
+      })
+    }
+    return CaptureSession.renderedImageData(
+      strokes: cropped, canvasSize: CGSize(width: right - left + padding * 2, height: bottom - top + padding * 2),
+      style: style
+    )
+  }
+
+  func saveComment() {
+    guard var comment = draft, comment.canSave, !isTranscribing else { return }
+    comment.text = comment.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    mutate {
+      comments.append(comment)
+      dismissDraft()
+    }
+  }
+
+  func cancelComment() {
+    guard draft != nil else { return }
+    mutate { dismissDraft() }
+  }
+
+  private func dismissDraft() {
+    if draft != nil { tool = anchorTool }
+    draft = nil
+    invalidateRecognition()
+    markHint = nil
+    clearError()
+  }
+
+  func removeComment(_ comment: PDFReviewComment) {
+    guard comments.contains(where: { $0.id == comment.id }) else { return }
+    if reanchor?.commentID == comment.id { cancelReanchoring() }
+    mutate { comments.removeAll { $0.id == comment.id } }
+  }
+
+  func clearError() {
+    errorMessage = nil
+  }
+
+  func undo() {
+    guard !isTranscribing, let previous = undoStack.popLast() else { return }
+    cancelReanchoring()
+    let currentSource = sourceReference
+    restore(previous)
+    sourceReference = currentSource
+    markHint = nil
+    clearError()
+    canUndo = !undoStack.isEmpty
+    persist()
+  }
+
+  private func mutate(_ action: () -> Void) {
+    undoStack.append(snapshot)
+    if undoStack.count > 40 { undoStack.removeFirst() }
+    canUndo = true
+    action()
+    persist()
+  }
+
+  private var snapshot: PDFReviewSnapshot {
+    PDFReviewSnapshot(draft: draft, comments: comments, anchorTool: anchorTool, tool: tool, sourceReference: sourceReference)
+  }
+
+  private func restore(_ snapshot: PDFReviewSnapshot) {
+    draft = snapshot.draft
+    comments = snapshot.comments
+    anchorTool = snapshot.anchorTool
+    tool = snapshot.tool
+    sourceReference = snapshot.sourceReference
+  }
+
+  func retrySaving() { persist() }
+
+  func reloadSavedReview() {
+    guard hasUnsavedChanges, let store, let revision else { return }
+    do {
+      let archive = try store.load(revision: revision)
+      invalidateRecognition()
+      restore(archive?.snapshot ?? PDFReviewSnapshot())
+      reanchor = nil
+      jump = nil
+      generation = archive?.generation
+      undoStack = []
+      canUndo = false
+      hasUnsavedChanges = false
+      storageMessage = nil
+      markHint = nil
+      clearError()
+    } catch {
+      storageMessage = error.localizedDescription
+    }
+  }
+
+  private func persist() {
+    guard let store, let revision else { return }
+    do {
+      generation = try store.save(snapshot, revision: revision, replacing: generation)
+      storageMessage = nil
+      hasUnsavedChanges = false
+    } catch {
+      storageMessage = (error as? PDFReviewStorageError ?? .unavailable).localizedDescription
+      hasUnsavedChanges = true
+    }
+  }
+
+  func eraseLocalReviews() throws {
+    try store?.erase()
+    invalidateRecognition()
+    restore(PDFReviewSnapshot())
+    document = nil
+    documentURL = nil
+    revision = nil
+    selection = nil
+    reanchor = nil
+    jump = nil
+    undoStack = []
+    canUndo = false
+    generation = nil
+    hasUnsavedChanges = false
+    storageMessage = nil
+    markHint = nil
+    clearError()
+  }
+
+  private func invalidateRecognition() {
+    recognitionRequestID = nil
+    isTranscribing = false
+  }
+
+  private func erase(_ strokes: [PDFReviewPageStroke], revision: String) {
+    let masks = strokes.compactMap { item -> (Int, CGPath)? in
+      let points = item.stroke.points.map(\.position)
+      guard let first = points.first else { return nil }
+      let path = points.count == 1
+        ? CGPath(ellipseIn: CGRect(x: first.x - 6, y: first.y - 6, width: 12, height: 12), transform: nil)
+        : PDFReviewRegion.path(for: points, closed: false).copy(
+          strokingWithWidth: 12, lineCap: .round, lineJoin: .round, miterLimit: 1)
+      return (item.page, path)
+    }
+    guard !masks.isEmpty else { return }
+    let items = comments + [draft].compactMap { $0 }
+    var erasedComments = Set<UUID>()
+    var erasedStrokes = Set<UUID>()
+    for comment in items {
+      for (page, mask) in masks {
+        for anchor in comment.passage.anchors where anchor.page == page && anchor.revision == revision {
+          if let region = anchor.region {
+            let border = PDFReviewRegion.path(for: region.outline).copy(
+              strokingWithWidth: 2, lineCap: .round, lineJoin: .round, miterLimit: 1)
+            if mask.intersects(border) { erasedComments.insert(comment.id) }
+          } else if anchor.rectangles.contains(where: { mask.intersects(CGPath(rect: $0, transform: nil)) }) {
+            erasedComments.insert(comment.id)
+          }
+        }
+        for item in comment.ink where item.page == page {
+          let border = PDFReviewRegion.path(for: item.stroke.points.map(\.position), closed: false).copy(
+            strokingWithWidth: 4, lineCap: .round, lineJoin: .round, miterLimit: 1)
+          if mask.intersects(border) { erasedStrokes.insert(item.stroke.id) }
+        }
+      }
+    }
+    guard !erasedComments.isEmpty || !erasedStrokes.isEmpty else { return }
+    mutate {
+      comments.removeAll { erasedComments.contains($0.id) }
+      for index in comments.indices {
+        comments[index].ink.removeAll { erasedStrokes.contains($0.stroke.id) }
+      }
+      if let draft, erasedComments.contains(draft.id) {
+        dismissDraft()
+        tool = .erase
+      } else if let draft, draft.ink.contains(where: { erasedStrokes.contains($0.stroke.id) }) {
+        self.draft?.ink.removeAll { erasedStrokes.contains($0.stroke.id) }
+        self.draft?.hasUnreadInk = self.draft?.ink.isEmpty == false
+      }
+    }
+  }
+
+  private func reattach(_ source: PDFReviewComment, in document: PDFDocument, revision: String,
+                        from previousRevision: String) -> PDFReviewComment {
+    var comment = source
+    comment.originalRevision = source.originalRevision ?? source.passage.anchors.first?.revision
+    comment.carriedFromRevision = previousRevision
+    comment.ink = []
+    comment.passage = PDFReviewPassage(anchors: source.passage.anchors.flatMap { anchor in
+      if anchor.revision == revision { return [anchor] }
+      let matches = anchor.excerpts.compactMap { $0.locate(in: document) }
+      guard !matches.isEmpty, matches.count == anchor.excerpts.count else { return [anchor] }
+      let byPage = Dictionary(grouping: matches, by: \.page)
+      return byPage.keys.sorted().compactMap { number in
+        guard let page = document.page(at: number - 1) else { return nil }
+        return PDFReviewAnchor(revision: revision, pageNumber: number, page: page,
+                               selections: byPage[number]?.map(\.selection) ?? [])
+      }
+    })
+    return comment
+  }
+
+  func feedbackText() -> String? {
+    guard let documentURL, let revision, !comments.isEmpty else { return nil }
+    var lines = ["# PDF review", "", "Document: \(documentURL.lastPathComponent)", "PDF SHA-256: \(revision)"]
+    let reference = sourceReference.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !reference.isEmpty { lines.append("Source: \(reference)") }
+    for (index, comment) in comments.enumerated() {
+      lines.append(contentsOf: ["", "## \(index + 1). Feedback", "", "Annotation ID: \(comment.id.uuidString)"])
+      if let original = comment.originalRevision {
+        lines.append("Original review PDF SHA-256: \(original)")
+      }
+      if comment.reviewState != .open { lines.append("Status: \(comment.reviewState.title)") }
+      if let note = comment.agentReply?.note, !note.isEmpty { lines.append("Agent note: \(note)") }
+      for anchor in comment.passage.anchors {
+        let label = anchor.revision == revision ? "Page \(anchor.page)"
+          : "Unresolved target, page \(anchor.page) of PDF SHA-256 \(anchor.revision)"
+        lines.append(contentsOf: ["", "### \(label)", ""])
+        if let region = anchor.region { lines.append("Marked region: \(region.location) (\(region.extent))") }
+        lines.append(contentsOf: anchor.quote.components(separatedBy: .newlines)
+          .filter { !$0.isEmpty }.map { "> \($0)" })
+      }
+      lines.append(contentsOf: ["", comment.text])
+    }
+    return lines.joined(separator: "\n") + "\n"
+  }
+
+  func exportFeedback(to directory: URL) throws -> URL {
+    guard let markdown = feedbackText(), let documentURL, let revision else { throw PDFReviewExchangeError.noFeedback }
+    let reference = sourceReference.trimmingCharacters(in: .whitespacesAndNewlines)
+    let feedback = PDFReviewExchange.Feedback(
+      document: documentURL.lastPathComponent, pdfSHA256: revision, sourceReference: reference.isEmpty ? nil : reference,
+      comments: comments.map { comment in
+        PDFReviewExchange.Comment(annotationID: comment.id, instruction: comment.text, state: comment.reviewState,
+          agentNote: comment.agentReply?.note,
+          targets: comment.passage.anchors.map { anchor in
+            let rects = anchor.region.map { [$0.bounds] } ?? anchor.rectangles
+            return PDFReviewExchange.Target(pdfSHA256: anchor.revision, page: anchor.page,
+              resolved: anchor.revision == revision, quote: anchor.quote, region: anchor.region?.extent,
+              boundsInPDFPoints: rects.filter { !$0.isNull && !$0.isInfinite && !$0.isEmpty }
+                .map(PDFReviewExchange.Bounds.init))
+          })
+      })
+    return try PDFReviewExchange.export(markdown: markdown, feedback: feedback, to: directory)
+  }
+
+  @discardableResult
+  func applyAgentReport(_ report: PDFReviewAgentReport) throws -> Int {
+    guard report.version == PDFReviewExchange.version, !report.updates.isEmpty,
+      Set(report.updates.map(\.annotationID)).count == report.updates.count else {
+      throw PDFReviewExchangeError.invalidReport
+    }
+    guard let revision, report.resultPDFSHA256 == nil || report.resultPDFSHA256 == revision else {
+      throw PDFReviewExchangeError.wrongRevision
+    }
+    let indices = Dictionary(uniqueKeysWithValues: comments.enumerated().map { ($0.element.id, $0.offset) })
+    var updates: [(index: Int, reply: PDFReviewAgentUpdate)] = []
+    for reply in report.updates {
+      guard let index = indices[reply.annotationID] else { throw PDFReviewExchangeError.unknownAnnotation }
+      let comment = comments[index]
+      guard report.reviewedPDFSHA256 == revision || report.reviewedPDFSHA256 == comment.carriedFromRevision else {
+        throw PDFReviewExchangeError.wrongRevision
+      }
+      if comment.reviewerVerified == true { continue }
+      if comment.agentReplyRevision == revision, report.reviewedPDFSHA256 != revision { continue }
+      if comment.agentReply == reply && comment.agentReplyRevision == report.reviewedPDFSHA256 { continue }
+      updates.append((index, reply))
+    }
+    if !updates.isEmpty {
+      mutate {
+        for (index, reply) in updates {
+          comments[index].agentReply = reply
+          comments[index].agentReplyRevision = report.reviewedPDFSHA256
+        }
+      }
+    }
+    return updates.count
+  }
+
+  func verifyComment(_ id: UUID) {
+    guard let index = comments.firstIndex(where: { $0.id == id }), comments[index].reviewerVerified != true else { return }
+    mutate { comments[index].reviewerVerified = true }
+  }
+
+  func reopenComment(_ id: UUID) {
+    guard let index = comments.firstIndex(where: { $0.id == id }), comments[index].reviewState != .open else { return }
+    mutate {
+      comments[index].reviewerVerified = nil
+      comments[index].agentReply = nil
+      comments[index].agentReplyRevision = nil
+    }
+  }
+}

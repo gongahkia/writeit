@@ -4195,7 +4195,7 @@ struct LocalDataDeletionTests {
     #expect(try FileManager.default.contentsOfDirectory(atPath: modelsDirectory.path).isEmpty)
     #expect(FileManager.default.fileExists(atPath: diagnosticsDirectory.path) == false)
     #expect(FileManager.default.fileExists(atPath: metricsDirectory.path) == false)
-    #expect(credentials.excludedAccounts == [Set([HistoryStore.keychainAccount])])
+    #expect(credentials.excludedAccounts == [Set([HistoryStore.keychainAccount, PDFReviewStore.keychainAccount])])
     #expect(controller.deletedCategories == LocalDataCategory.allCases)
     #expect(controller.error == nil)
   }

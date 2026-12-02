@@ -44,6 +44,12 @@ struct WriteItApp: App {
     }
     .defaultSize(width: 1000, height: 680)
 
+    Window("PDF Review", id: PDFReviewView.windowID) {
+      PDFReviewView(review: appDelegate.runtime.pdfReview, preferences: appDelegate.runtime.preferences)
+        .frame(minWidth: 720, minHeight: 500)
+    }
+    .defaultSize(width: 1080, height: 760)
+
     MenuBarExtra("WriteIt", systemImage: "pencil.and.scribble") {
       MenuBarContent(
         capture: appDelegate.runtime.capture,

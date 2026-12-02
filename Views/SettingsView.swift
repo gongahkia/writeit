@@ -196,6 +196,7 @@ struct PrivacySettingsView: View {
   @ObservedObject var profiles: AppProfileStore
   @ObservedObject var cloudProviders: CloudOCRProviderStore
   @State private var deleteHistory = false
+  @State private var deletePDFReviews = false
   @State private var deleteModels = false
   @State private var deleteDiagnostics = false
   @State private var deleteMetrics = false
@@ -245,6 +246,12 @@ struct PrivacySettingsView: View {
           VStack(alignment: .leading) {
             Text(LocalDataCategory.history.title)
             Text(LocalDataCategory.history.detail).font(.caption).foregroundStyle(.secondary)
+          }
+        }
+        Toggle(isOn: $deletePDFReviews) {
+          VStack(alignment: .leading) {
+            Text(LocalDataCategory.pdfReviews.title)
+            Text(LocalDataCategory.pdfReviews.detail).font(.caption).foregroundStyle(.secondary)
           }
         }
         Toggle(isOn: $deleteModels) {
@@ -309,6 +316,7 @@ struct PrivacySettingsView: View {
   private var selectedDeletionCategories: Set<LocalDataCategory> {
     var categories: Set<LocalDataCategory> = []
     if deleteHistory { categories.insert(.history) }
+    if deletePDFReviews { categories.insert(.pdfReviews) }
     if deleteModels { categories.insert(.models) }
     if deleteDiagnostics { categories.insert(.diagnostics) }
     if deleteMetrics { categories.insert(.metrics) }
@@ -326,6 +334,7 @@ struct PrivacySettingsView: View {
   private func setSelected(_ value: Bool, for category: LocalDataCategory) {
     switch category {
     case .history: deleteHistory = value
+    case .pdfReviews: deletePDFReviews = value
     case .models: deleteModels = value
     case .diagnostics: deleteDiagnostics = value
     case .metrics: deleteMetrics = value

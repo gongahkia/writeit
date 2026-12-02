@@ -1,0 +1,578 @@
+import AppKit
+import CoreText
+import CryptoKit
+import PDFKit
+import Testing
+
+@testable import WriteIt
+
+@MainActor
+struct PDFReviewTests {
+  @Test("A corrected transcription keeps its original PDF passage in the text handoff")
+  func sendsConfirmedTextWithOriginalPassage() async throws {
+    let url = try makePDF(pages: ["First passage", "Second passage"])
+    defer { try? FileManager.default.removeItem(at: url) }
+    let review = makeReview()
+    review.open(url)
+    let document = try #require(review.document)
+    let first = try #require(document.page(at: 0))
+    let second = try #require(document.page(at: 1))
+    review.select(first.selection(for: first.bounds(for: .mediaBox)), in: document)
+    review.startComment()
+    review.select(second.selection(for: second.bounds(for: .mediaBox)), in: document)
+
+    drawNote(in: review, on: first)
+    await review.transcribe(language: .english, style: .default)
+    #expect(review.draft?.text == "Shorten this")
+    #expect(review.feedbackText() == nil)
+    review.updateCommentText("Shorten this to one sentence.")
+    review.saveComment()
+    review.updateSourceReference("draft.md @ abc123")
+
+    #expect(review.draft == nil)
+    #expect(review.comments.first?.ink.count == 1)
+    let fingerprint = try #require(review.revision)
+    let comment = try #require(review.comments.first)
+    #expect(review.feedbackText() == """
+      # PDF review
+
+      Document: \(url.lastPathComponent)
+      PDF SHA-256: \(fingerprint)
+      Source: draft.md @ abc123
+
+      ## 1. Feedback
+
+      Annotation ID: \(comment.id.uuidString)
+
+      ### Page 1
+
+      > First passage
+
+      Shorten this to one sentence.
+
+      """)
+  }
+
+  @Test("A replacement PDF resets the review only after a successful open")
+  func handlesDocumentReplacement() throws {
+    let one = try makePDF(pages: ["First passage"])
+    let two = try makePDF(pages: ["Second passage"])
+    defer {
+      try? FileManager.default.removeItem(at: one)
+      try? FileManager.default.removeItem(at: two)
+    }
+    let review = makeReview()
+    review.open(one)
+    let firstDocument = try #require(review.document)
+    let page = try #require(firstDocument.page(at: 0))
+    let originalSelection = page.selection(for: page.bounds(for: .mediaBox))
+    review.select(originalSelection, in: firstDocument)
+    review.startComment()
+    review.updateCommentText("Delete this passage.")
+    review.saveComment()
+    review.updateSourceReference("draft.md")
+
+    review.open(one.appendingPathExtension("missing"))
+    #expect(review.errorMessage != nil)
+    #expect(review.comments.count == 1)
+    #expect(review.document === firstDocument)
+
+    review.open(two)
+    review.select(originalSelection, in: firstDocument)
+    #expect(review.documentURL == two)
+    #expect(review.selection == nil)
+    #expect(review.comments.isEmpty)
+    #expect(review.sourceReference.isEmpty)
+    #expect(review.errorMessage == nil)
+  }
+
+  @Test("Unrecognized ink stays editable and never enters the feedback automatically")
+  func retainsInkWhenTranscriptionFails() async throws {
+    let url = try makePDF(pages: ["One passage"])
+    defer { try? FileManager.default.removeItem(at: url) }
+    let review = makeReview(candidates: [])
+    review.open(url)
+    let document = try #require(review.document)
+    let page = try #require(document.page(at: 0))
+    review.select(page.selection(for: page.bounds(for: .mediaBox)), in: document)
+    review.startComment()
+    drawNote(in: review, on: page)
+    await review.transcribe(language: .english, style: .default)
+    review.saveComment()
+
+    #expect(review.errorMessage == RecognitionError.noText.errorDescription)
+    #expect(review.draft?.ink.count == 1)
+    #expect(!review.isTranscribing)
+    #expect(review.feedbackText() == nil)
+
+    review.updateCommentText("Rewrite this.")
+    review.saveComment()
+    #expect(review.feedbackText()?.contains("Rewrite this.") == true)
+  }
+
+  private func makeReview(
+    candidates: [VisionTextCandidate] = [VisionTextCandidate(text: "Shorten this", confidence: 0.9)],
+    store: PDFReviewStore? = nil
+  ) -> PDFReviewModel {
+    PDFReviewModel(recognition: RecognitionService(
+      capabilities: RecognitionBackendCapabilities(
+        identifier: "apple-vision", displayName: "Apple Vision", supportedLanguages: [.english],
+        isLocal: true, supportsStreaming: false, availability: .available
+      ),
+      visionLanguageIdentifiers: [.english: "en-US"],
+      vision: StubPDFReviewVision(candidates: candidates)
+    ), store: store)
+  }
+
+  @Test("A closed outline finds the enclosed PDF text and a blank mark keeps its page location")
+  func recognizesRegionsAndExcludesOpenStrokes() throws {
+    let url = try makePDF(pages: ["First passage"])
+    defer { try? FileManager.default.removeItem(at: url) }
+    let review = makeReview()
+    review.open(url)
+    let document = try #require(review.document)
+    let page = try #require(document.page(at: 0))
+    let target = CGRect(x: 22, y: 224, width: 158, height: 49)
+    let outline = loop(around: target)
+    review.addStroke(stroke(outline.dropLast(9)), to: page, tool: .circle, draftID: nil)
+    #expect(review.draft == nil)
+
+    review.addStroke(stroke(outline.dropLast()), to: page, tool: .circle, draftID: nil)
+    #expect(review.draft?.passage.quote == "First passage")
+    #expect(review.draft?.ink.isEmpty == true)
+    review.cancelComment()
+
+    review.addStroke(stroke(loop(around: CGRect(x: 170, y: 40, width: 36, height: 32))),
+                     to: page, tool: .circle, draftID: nil)
+    #expect(review.draft?.passage.quote == "")
+    review.updateCommentText("Check the figure here.")
+    review.saveComment()
+    #expect(review.feedbackText()?.contains("Marked region: 52% from the left, 81% from the top") == true)
+  }
+
+  @Test("Highlighter anchors words, can extend the quote, and keeps the note ink separate")
+  func highlightsThenWrites() async throws {
+    let url = try makePDF(pages: ["First passage\nSecond line"])
+    defer { try? FileManager.default.removeItem(at: url) }
+    let review = makeReview()
+    review.open(url)
+    let document = try #require(review.document)
+    let page = try #require(document.page(at: 0))
+    review.chooseTool(.highlight)
+    review.addStroke(stroke([CGPoint(x: 40, y: 120), CGPoint(x: 100, y: 120)]),
+                     to: page, tool: .highlight, draftID: nil)
+    #expect(review.draft == nil)
+
+    review.addStroke(stroke([CGPoint(x: 40, y: 247), CGPoint(x: 63, y: 247)]),
+                     to: page, tool: .highlight, draftID: nil)
+    let draftID = try #require(review.draft?.id)
+    #expect(review.draft?.passage.quote == "First")
+    #expect(review.tool == .write)
+
+    review.chooseTool(.highlight)
+    review.addStroke(stroke([CGPoint(x: 40, y: 217), CGPoint(x: 130, y: 217)]),
+                     to: page, tool: .highlight, draftID: draftID)
+    #expect(review.draft?.id == draftID)
+    #expect(review.draft?.passage.quote == "First\nSecond line")
+    #expect(review.draft?.ink.isEmpty == true)
+    review.chooseTool(.write)
+    drawNote(in: review, on: page)
+    await review.transcribe(language: .english, style: .default)
+    review.saveComment()
+
+    #expect(review.tool == .highlight)
+    #expect(review.comments.first?.ink.count == 1)
+    #expect(review.feedbackText()?.contains("> First\n> Second line\n\nShorten this") == true)
+  }
+
+  @Test("The PDF page receives circle, highlight, and handwriting gestures at a zoomed scale")
+  func routesPointerStrokesThroughPDFView() throws {
+    let url = try makePDF(pages: ["First passage"])
+    defer { try? FileManager.default.removeItem(at: url) }
+    let review = makeReview()
+    review.open(url)
+    let document = try #require(review.document)
+    let page = try #require(document.page(at: 0))
+    _ = NSApplication.shared
+    let surface = PDFReviewDocumentView(document: document, review: review, style: .default)
+    let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 680, height: 480),
+                          styleMask: [.titled], backing: .buffered, defer: false)
+    window.contentView = surface
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    surface.autoScales = false
+    surface.scaleFactor = 1.5
+    surface.layoutDocumentView()
+    window.displayIfNeeded()
+
+    try sendStroke(loop(around: CGRect(x: 22, y: 224, width: 158, height: 49)),
+                   page: page, surface: surface, window: window)
+    #expect(review.draft?.passage.quote == "First passage")
+    try sendStroke([CGPoint(x: 30, y: 200), CGPoint(x: 75, y: 190)],
+                   page: page, surface: surface, window: window)
+    let point = try #require(review.draft?.ink.first?.stroke.points.first)
+    #expect(abs(point.x - 30) < 0.01)
+    #expect(abs(point.y - 200) < 0.01)
+
+    review.cancelComment()
+    review.chooseTool(.highlight)
+    try sendStroke([CGPoint(x: 40, y: 247), CGPoint(x: 100, y: 247)],
+                   page: page, surface: surface, window: window)
+    #expect(review.draft?.passage.quote == "First passage")
+    #expect(review.tool == .write)
+    try sendStroke([CGPoint(x: 30, y: 200), CGPoint(x: 75, y: 190)],
+                   page: page, surface: surface, window: window)
+    #expect(review.draft?.ink.count == 1)
+  }
+
+  @Test("One box across a page gutter produces one annotation and accepts notes on both pages",
+        arguments: [false, true])
+  func groupsAGestureAcrossPages(facingPages: Bool) async throws {
+    let positions = facingPages ? [CGPoint(x: 230, y: 240), CGPoint(x: 36, y: 240)]
+      : [CGPoint(x: 36, y: 40), CGPoint(x: 36, y: 240)]
+    let url = try makePDF(pages: ["First edge", "Second edge"], positions: positions)
+    defer { try? FileManager.default.removeItem(at: url) }
+    let review = makeReview()
+    review.open(url)
+    let document = try #require(review.document)
+    let first = try #require(document.page(at: 0))
+    let second = try #require(document.page(at: 1))
+    _ = NSApplication.shared
+    let surface = PDFReviewDocumentView(document: document, review: review, style: .default)
+    let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 850, height: 720),
+                         styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = surface
+    defer { window.close() }
+    surface.displayMode = facingPages ? .twoUpContinuous : .singlePageContinuous
+    surface.autoScales = false
+    surface.scaleFactor = 1
+    surface.layoutDocumentView()
+    window.displayIfNeeded()
+
+    let firstRect = surface.convert(CGRect(x: positions[0].x - 14, y: positions[0].y - 12, width: 132, height: 45), from: first)
+    let secondRect = surface.convert(CGRect(x: positions[1].x - 14, y: positions[1].y - 12, width: 132, height: 45), from: second)
+    let bounds = firstRect.union(secondRect)
+    let a = CGPoint(x: bounds.minX, y: bounds.minY)
+    let b = CGPoint(x: bounds.maxX, y: bounds.minY)
+    let c = CGPoint(x: bounds.maxX, y: bounds.maxY)
+    let d = CGPoint(x: bounds.minX, y: bounds.maxY)
+    // Extra samples at the corners mirror a physical pen slowing down before turning.
+    let path = [a, b, b, c, c, d, d, a, a, a, a]
+    try sendViewStroke(path, surface: surface, window: window)
+    let draft = try #require(review.draft)
+    #expect(draft.passage.pageNumbers == [1, 2])
+    #expect(draft.passage.anchors.map(\.quote) == ["First edge", "Second edge"])
+
+    let start = surface.convert(CGPoint(x: 205, y: 140), from: first)
+    let end = surface.convert(CGPoint(x: 205, y: 140), from: second)
+    try sendViewStroke([start, end, end, end], surface: surface, window: window)
+    #expect(review.draft?.ink.map(\.page) == [1, 2])
+    let pieces = try #require(review.draft?.ink)
+    #expect(Set(pieces.map(\.stroke.id)).count == 1)
+    let erased = try #require(pieces.first?.stroke.points.first?.position)
+    review.chooseTool(.erase)
+    review.addStroke(stroke([erased]), to: first, tool: .erase, draftID: draft.id)
+    #expect(review.draft?.ink.isEmpty == true)
+    review.undo()
+    #expect(review.draft?.ink.map(\.page) == [1, 2])
+    await review.transcribe(language: .english, style: .default)
+    #expect(review.draft?.text == "Shorten this\n\nShorten this")
+    review.saveComment()
+    #expect(review.comments.map(\.id) == [draft.id])
+    #expect(review.feedbackText()?.contains("### Page 1") == true)
+    #expect(review.feedbackText()?.contains("### Page 2") == true)
+  }
+
+  @Test("Erasing and undoing apply to whole marks and handwriting strokes")
+  func erasesAndRestoresReviewChanges() throws {
+    let url = try makePDF(pages: ["First passage"])
+    defer { try? FileManager.default.removeItem(at: url) }
+    let review = makeReview()
+    review.open(url)
+    let page = try #require(review.document?.page(at: 0))
+    let outline = loop(around: CGRect(x: 22, y: 224, width: 158, height: 49))
+    review.addStroke(stroke(outline), to: page, tool: .circle, draftID: nil)
+    let id = try #require(review.draft?.id)
+    drawNote(in: review, on: page)
+    review.chooseTool(.erase)
+    review.addStroke(stroke([CGPoint(x: 60, y: 37.5)]), to: page, tool: .erase, draftID: id)
+    #expect(review.draft?.ink.isEmpty == true)
+    review.undo()
+    #expect(review.draft?.ink.count == 1)
+
+    review.updateCommentText("Review this.")
+    review.saveComment()
+    review.chooseTool(.erase)
+    review.addStroke(stroke(outline.prefix(1)), to: page, tool: .erase, draftID: nil)
+    #expect(review.comments.isEmpty)
+    review.undo()
+    #expect(review.comments.map(\.id) == [id])
+  }
+
+  @Test("Recovery is encrypted and follows identical PDF bytes, even after renaming")
+  func recoversDraftByFingerprint() throws {
+    let url = try makePDF(pages: ["First passage"])
+    let moved = url.appendingPathExtension("renamed.pdf")
+    let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer {
+      try? FileManager.default.removeItem(at: url)
+      try? FileManager.default.removeItem(at: moved)
+      try? FileManager.default.removeItem(at: temp)
+    }
+    let store = PDFReviewStore(directory: temp.appendingPathComponent("reviews"), key: SymmetricKey(size: .bits256))
+    let review = makeReview(store: store)
+    review.open(url)
+    let page = try #require(review.document?.page(at: 0))
+    review.addStroke(stroke(loop(around: CGRect(x: 22, y: 224, width: 158, height: 49))),
+                     to: page, tool: .circle, draftID: nil)
+    drawNote(in: review, on: page)
+    review.updateCommentText("Recover this private note.")
+    let fingerprint = try #require(review.revision)
+    let sealed = try Data(contentsOf: store.directory.appendingPathComponent(fingerprint).appendingPathExtension("sealed"))
+    #expect(sealed.range(of: Data("Recover this private note.".utf8)) == nil)
+    try FileManager.default.copyItem(at: url, to: moved)
+
+    let reopened = makeReview(store: store)
+    reopened.open(moved)
+    #expect(reopened.revision == fingerprint)
+    #expect(reopened.draft?.text == "Recover this private note.")
+    #expect(reopened.draft?.ink.count == 1)
+    reopened.saveComment()
+    review.updateCommentText("A stale write")
+    #expect(review.storageMessage != nil)
+    #expect(try store.load(revision: fingerprint)?.snapshot.comments.first?.text == "Recover this private note.")
+    review.reloadSavedReview()
+    #expect(review.storageMessage == nil)
+    #expect(review.comments.first?.text == "Recover this private note.")
+    try reopened.eraseLocalReviews()
+    #expect(try store.load(revision: fingerprint) == nil)
+    #expect(reopened.document == nil)
+  }
+
+  @Test("A revision carries unique text to its new page and leaves ambiguous anchors unresolved")
+  func reattachesAcrossRevisions() throws {
+    let oldPDF = try makePDF(pages: ["Original anchor", "Repeated text"])
+    let revised = try makePDF(pages: ["Repeated text", "Original anchor", "Repeated text"])
+    defer {
+      try? FileManager.default.removeItem(at: oldPDF)
+      try? FileManager.default.removeItem(at: revised)
+    }
+    let review = makeReview()
+    review.open(oldPDF)
+    let oldRevision = try #require(review.revision)
+    let original = try #require(review.document)
+    for index in 0..<2 {
+      let page = try #require(original.page(at: index))
+      review.select(page.selection(for: page.bounds(for: .mediaBox)), in: original)
+      review.startComment()
+      review.updateCommentText("Edit item \(index + 1)")
+      review.saveComment()
+    }
+    let ids = review.comments.map(\.id)
+    review.open(revised, carryingFeedback: true)
+    #expect(review.revision != oldRevision)
+    #expect(review.comments.map(\.id) == ids)
+    #expect(review.comments.first?.passage.anchors.first?.page == 2)
+    #expect(review.comments.first?.passage.anchors.first?.revision == review.revision)
+    #expect(review.comments.last?.passage.anchors.first?.revision == oldRevision)
+    #expect(review.feedbackText()?.contains("Unresolved target, page 2 of PDF SHA-256 \(oldRevision)") == true)
+  }
+
+  @Test("A review can jump to each resolved target and repair one unresolved target without replacing its comment")
+  func navigatesAndRepairsGroupedFeedback() throws {
+    let oldPDF = try makePDF(pages: ["Keep this anchor", "Old wording"])
+    let newPDF = try makePDF(pages: ["Keep this anchor", "New wording"])
+    defer {
+      try? FileManager.default.removeItem(at: oldPDF)
+      try? FileManager.default.removeItem(at: newPDF)
+    }
+    let review = makeReview()
+    review.open(oldPDF)
+    let original = try #require(review.document)
+    let grouping = PDFSelection(document: original)
+    for number in 0..<2 {
+      let page = try #require(original.page(at: number))
+      grouping.add(try #require(page.selection(for: page.bounds(for: .mediaBox))))
+    }
+    review.select(grouping, in: original)
+    review.startComment()
+    review.updateCommentText("Align the language on both pages.")
+    review.saveComment()
+    let id = try #require(review.comments.first?.id)
+
+    review.open(newPDF, carryingFeedback: true)
+    let revised = try #require(review.document)
+    review.jumpToAnchor(commentID: id, index: 0)
+    let firstJump = try #require(review.jump)
+    #expect(firstJump.page == 1)
+    #expect(firstJump.bounds?.isEmpty == false)
+    review.jumpToAnchor(commentID: id, index: 1)
+    #expect(review.jump?.id == firstJump.id)
+
+    review.beginReanchoring(commentID: id, index: 1)
+    #expect(review.tool == .select)
+    let day = try #require(revised.page(at: 1))
+    review.select(day.selection(for: day.bounds(for: .mediaBox)), in: revised)
+    review.useSelectionForReanchor()
+    #expect(review.reanchor == nil)
+    #expect(review.comments.first?.id == id)
+    #expect(review.comments.first?.passage.anchors.map(\.quote) == ["Keep this anchor", "New wording"])
+    #expect(review.jump?.page == 2)
+
+    _ = NSApplication.shared
+    let view = PDFReviewDocumentView(document: revised, review: review, style: .default)
+    let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 500, height: 260),
+                          styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = view
+    defer { window.close() }
+    view.autoScales = false
+    view.scaleFactor = 1
+    view.layoutDocumentView()
+    view.navigate(to: review.jump)
+    #expect(view.currentPage === day)
+
+    review.undo()
+    #expect(review.comments.first?.passage.anchors.last?.quote == "Old wording")
+    #expect(review.comments.first?.passage.anchors.last?.revision != review.revision)
+  }
+
+  @Test("Exported feedback and imported agent reports keep the reviewer in charge of verification")
+  func exchangesFeedbackAcrossRevisions() throws {
+    let initial = try makePDF(pages: ["Target words"])
+    let updated = try makePDF(pages: ["New opening", "Target words"])
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer {
+      try? FileManager.default.removeItem(at: initial)
+      try? FileManager.default.removeItem(at: updated)
+      try? FileManager.default.removeItem(at: directory)
+    }
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    let store = PDFReviewStore(directory: directory.appendingPathComponent("reviews"), key: SymmetricKey(size: .bits256))
+    let review = makeReview(store: store)
+    review.open(initial)
+    let sourceRevision = try #require(review.revision)
+    let document = try #require(review.document)
+    let page = try #require(document.page(at: 0))
+    review.select(page.selection(for: page.bounds(for: .mediaBox)), in: document)
+    review.startComment()
+    review.updateCommentText("Keep the caption visible.")
+    review.saveComment()
+    let id = try #require(review.comments.first?.id)
+
+    let bundle = try review.exportFeedback(to: directory)
+    let markdown = try String(contentsOf: bundle.appendingPathComponent("feedback.md"), encoding: .utf8)
+    #expect(markdown.contains("response.json"))
+    let jsonData = try Data(contentsOf: bundle.appendingPathComponent("feedback.json"))
+    let json = try #require(try JSONSerialization.jsonObject(with: jsonData) as? [String: Any])
+    #expect(json["version"] as? Int == 1)
+    #expect(json["pdfSHA256"] as? String == sourceRevision)
+    let items = try #require(json["comments"] as? [[String: Any]])
+    #expect(items.first?["annotationID"] as? String == id.uuidString)
+    #expect(items.first?["state"] as? String == "open")
+    #expect((items.first?["targets"] as? [[String: Any]])?.first?["quote"] as? String == "Target words")
+
+    review.open(updated, carryingFeedback: true)
+    let resultRevision = try #require(review.revision)
+    let clarification = PDFReviewAgentUpdate(annotationID: id, status: .needsClarification, note: "Which caption?")
+    let report = PDFReviewAgentReport(version: 1, reviewedPDFSHA256: sourceRevision,
+                                      resultPDFSHA256: resultRevision, updates: [clarification])
+    let file = bundle.appendingPathComponent("response.json")
+    try JSONEncoder().encode(report).write(to: file)
+    #expect(try review.applyAgentReport(PDFReviewExchange.readReport(from: file)) == 1)
+    #expect(review.comments.first?.reviewState == .needsClarification)
+
+    let addressed = PDFReviewAgentUpdate(annotationID: id, status: .addressed, note: "Moved the caption up.")
+    let unknown = PDFReviewAgentUpdate(annotationID: UUID(), status: .addressed, note: nil)
+    #expect(throws: PDFReviewExchangeError.unknownAnnotation) {
+      try review.applyAgentReport(PDFReviewAgentReport(version: 1, reviewedPDFSHA256: sourceRevision,
+        resultPDFSHA256: resultRevision, updates: [addressed, unknown]))
+    }
+    #expect(review.comments.first?.reviewState == .needsClarification)
+    #expect(throws: PDFReviewExchangeError.wrongRevision) {
+      try review.applyAgentReport(PDFReviewAgentReport(version: 1, reviewedPDFSHA256: sourceRevision,
+        resultPDFSHA256: sourceRevision, updates: [addressed]))
+    }
+    #expect(try review.applyAgentReport(PDFReviewAgentReport(version: 1, reviewedPDFSHA256: sourceRevision,
+      resultPDFSHA256: resultRevision, updates: [addressed])) == 1)
+    #expect(review.comments.first?.reviewState == .agentAddressed)
+    review.verifyComment(id)
+    #expect(try review.applyAgentReport(report) == 0)
+
+    let reopened = makeReview(store: store)
+    reopened.open(updated)
+    #expect(reopened.comments.first?.reviewState == .verified)
+    reopened.reopenComment(id)
+    #expect(reopened.comments.first?.reviewState == .open)
+  }
+
+  private func sendStroke(_ points: [CGPoint], page: PDFPage, surface: PDFReviewDocumentView, window: NSWindow) throws {
+    try sendViewStroke(points.map { surface.convert($0, from: page) }, surface: surface, window: window)
+  }
+
+  private func sendViewStroke(_ points: [CGPoint], surface: PDFReviewDocumentView, window: NSWindow) throws {
+    func event(_ type: NSEvent.EventType, at point: CGPoint) throws -> NSEvent {
+      try #require(NSEvent.mouseEvent(
+        with: type, location: surface.convert(point, to: nil),
+        modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+        eventNumber: 0, clickCount: 1, pressure: 1
+      ))
+    }
+    let down = try event(.leftMouseDown, at: try #require(points.first))
+    let hit = surface.superview?.convert(down.locationInWindow, from: nil) ?? down.locationInWindow
+    let target = try #require(surface.hitTest(hit) as? PDFReviewPageInkView)
+    target.mouseDown(with: down)
+    for point in points.dropFirst() {
+      target.mouseDragged(with: try event(.leftMouseDragged, at: point))
+    }
+    target.mouseUp(with: try event(.leftMouseUp, at: try #require(points.last)))
+  }
+
+  private func drawNote(in review: PDFReviewModel, on page: PDFPage) {
+    review.addStroke(stroke([CGPoint(x: 20, y: 20), CGPoint(x: 100, y: 55)]),
+                     to: page, tool: .write, draftID: review.draft?.id)
+  }
+
+  private func stroke(_ points: some Sequence<CGPoint>) -> InkStroke {
+    InkStroke(points: points.enumerated().map { index, point in
+      InkPoint(x: point.x, y: point.y, pressure: 0.5, timestamp: TimeInterval(index))
+    })
+  }
+
+  private func loop(around bounds: CGRect) -> [CGPoint] {
+    (0...36).map { step in
+      let angle = CGFloat(step) * 2 * .pi / 36
+      return CGPoint(x: bounds.midX + cos(angle) * bounds.width / 2,
+                     y: bounds.midY + sin(angle) * bounds.height / 2)
+    }
+  }
+
+  private func makePDF(pages: [String], positions: [CGPoint]? = nil) throws -> URL {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).pdf")
+    var mediaBox = CGRect(x: 0, y: 0, width: 360, height: 300)
+    let context = try #require(CGContext(url as CFURL, mediaBox: &mediaBox, nil))
+    for (pageIndex, text) in pages.enumerated() {
+      context.beginPDFPage(nil)
+      for (index, content) in text.components(separatedBy: "\n").enumerated() {
+        let line = CTLineCreateWithAttributedString(NSAttributedString(
+          string: content, attributes: [.font: NSFont.systemFont(ofSize: 18)]
+        ))
+        let origin = positions?[pageIndex] ?? CGPoint(x: 36, y: 240)
+        context.textPosition = CGPoint(x: origin.x, y: origin.y - CGFloat(index) * 30)
+        CTLineDraw(line, context)
+      }
+      context.endPDFPage()
+    }
+    context.closePDF()
+    return url
+  }
+}
+
+private struct StubPDFReviewVision: VisionTextRecognizing {
+  let candidates: [VisionTextCandidate]
+
+  func recognize(image: CGImage, languageIdentifier: String, customWords: [String]) throws -> [VisionTextCandidate] {
+    candidates
+  }
+}

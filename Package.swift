@@ -10,7 +10,7 @@ let package = Package(
       name: "WriteIt",
       path: ".",
       exclude: [
-        "Tests", "script", ".github", "dist", "release", "Packaging", ".gitignore",
+        "Tests", "script", ".github", "dist", "release", "Packaging", ".gitignore", "docs",
         "Package.swift", "README.md", "BUILD.md", "LICENSE", "PrivacyInfo.xcprivacy", "project.yml",
       ],
       sources: ["App", "Models", "Services", "Views", "Support"]

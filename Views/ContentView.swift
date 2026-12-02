@@ -104,6 +104,7 @@ struct ContentView: View {
 }
 
 private struct CaptureDashboard: View {
+  @Environment(\.openWindow) private var openWindow
   @ObservedObject var capture: CaptureCoordinator
   @ObservedObject var preferences: Preferences
   let recognitionRegistry: RecognitionBackendRegistry
@@ -125,6 +126,9 @@ private struct CaptureDashboard: View {
         .disabled(readiness.canStartCapture == false)
         Text(preferences.shortcut.displayName).font(.title3.monospaced()).foregroundStyle(
           .secondary)
+        Button("Open PDF Review", systemImage: "doc.text") {
+          openWindow(id: PDFReviewView.windowID)
+        }
       }
       .controlSize(.large)
       if UITestConfiguration.isEnabled {
@@ -218,6 +222,10 @@ struct MenuBarContent: View {
 
   var body: some View {
     Button("Start writing") { capture.beginCapture() }
+    Button("Open PDF Review") {
+      NSApp.activate(ignoringOtherApps: true)
+      openWindow(id: PDFReviewView.windowID)
+    }
     Button("Open WriteIt") {
       NSApp.activate(ignoringOtherApps: true)
       openWindow(id: "main")

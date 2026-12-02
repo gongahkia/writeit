@@ -17,6 +17,7 @@ final class AppRuntime {
   let profileCreator: CurrentAppProfileCreator
   let session: CaptureSession
   let recognition: RecognitionService
+  let pdfReview: PDFReviewModel
   let capture: CaptureCoordinator
 
   init(defaults: UserDefaults = .standard) {
@@ -28,6 +29,9 @@ final class AppRuntime {
     let customModelSourceStore = CustomHTTPSModelSourceStore(defaults: runtimeDefaults)
     let diagnosticStore = DiagnosticEventStore(retainsLocalLogs: preferences.retainsLocalLogs)
     let metricsQueue = AnonymousMetricsQueue(hasConsent: preferences.allowsAnonymousMetrics)
+    let recognitionService = RecognitionService()
+    let review = PDFReviewModel(recognition: recognitionService,
+                                store: UITestConfiguration.isEnabled ? nil : PDFReviewStore())
     history = historyStore
     models = modelStore
     customModelSource = customModelSourceStore
@@ -36,11 +40,11 @@ final class AppRuntime {
         history: historyStore,
         models: modelStore,
         diagnostics: diagnosticStore,
-        metrics: metricsQueue
+        metrics: metricsQueue,
+        erasePDFReviews: review.eraseLocalReviews
       ))
     diagnostics = diagnosticStore
     metrics = metricsQueue
-    let recognitionService = RecognitionService()
     let cloudProviderStore = CloudOCRProviderStore(defaults: defaults)
     let backendRegistry = RecognitionBackendRegistry(
       localRecognizer: UITestConfiguration.isEnabled ? UITestRecognitionBackend() : recognitionService,
@@ -64,6 +68,7 @@ final class AppRuntime {
     cloudProviders = cloudProviderStore
     recognitionRegistry = backendRegistry
     recognition = recognitionService
+    pdfReview = review
     capture = CaptureCoordinator(
       preferences: preferences,
       history: history,

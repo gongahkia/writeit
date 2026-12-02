@@ -66,11 +66,19 @@ actor RecognitionService: TextRecognizing {
   }
 
   func recognize(_ request: RecognitionRequest) async throws -> RecognitionResult {
+    let vision = try recognizeWithVision(request)
+    try Task.checkCancellation()
+    if let local = try await enhanced.recognize(imageData: request.imageData) {
+      return local.confidence > vision.confidence ? local : vision
+    }
+    return vision
+  }
+
+  func recognizeWithVision(_ request: RecognitionRequest) throws -> RecognitionResult {
     try Task.checkCancellation()
     guard let preprocessed = HandwritingImagePreprocessor.process(request.imageData) else {
       throw RecognitionError.invalidImage
     }
-    let image = preprocessed.image
     guard let languageResolution = capabilities.resolve(request.language),
       let languageIdentifier = visionLanguageIdentifiers[languageResolution.resolved]
     else {
@@ -78,17 +86,12 @@ actor RecognitionService: TextRecognizing {
         "Apple Vision does not support \(request.language.displayName) on this Mac."
       )
     }
-    let vision = try runVision(
-      image,
+    return try runVision(
+      preprocessed.image,
       languageIdentifier: languageIdentifier,
       languageResolution: languageResolution,
       customWords: request.customWords.words
     )
-    try Task.checkCancellation()
-    if let local = try await enhanced.recognize(imageData: request.imageData) {
-      return local.confidence > vision.confidence ? local : vision
-    }
-    return vision
   }
 
   private func runVision(
