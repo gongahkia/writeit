@@ -83,6 +83,7 @@ struct PDFReviewExchange {
     let instruction: String
     let author: String?
     let state: PDFReviewState
+    let verifiedPDFSHA256: String?
     let agentNote: String?
     let targets: [Target]
   }

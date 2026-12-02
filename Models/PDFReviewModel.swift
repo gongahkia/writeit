@@ -29,6 +29,7 @@ struct PDFReviewComment: Codable, Identifiable {
   var agentReply: PDFReviewAgentUpdate?
   var agentReplyRevision: String?
   var reviewerVerified: Bool?
+  var reviewerVerifiedRevision: String?
   var ink: [PDFReviewPageStroke] = []
   var agentInk: [[PDFReviewAgentInkPoint]]?
   var text = ""
@@ -37,8 +38,16 @@ struct PDFReviewComment: Codable, Identifiable {
   var canSave: Bool { !hasUnreadInk && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
   var isAgentAuthored: Bool { agentInk != nil }
 
-  var reviewState: PDFReviewState {
-    if reviewerVerified == true { return .verified }
+  var verificationRevision: String? {
+    reviewerVerifiedRevision ?? (reviewerVerified == true ? originalRevision ?? passage.anchors.first?.revision : nil)
+  }
+
+  func hasUnresolvedTarget(in revision: String?) -> Bool {
+    passage.anchors.contains { $0.revision != revision }
+  }
+
+  func reviewState(in revision: String?) -> PDFReviewState {
+    if let revision, verificationRevision == revision, !hasUnresolvedTarget(in: revision) { return .verified }
     switch agentReply?.status {
     case .addressed: return .agentAddressed
     case .needsClarification: return .needsClarification
@@ -778,7 +787,11 @@ final class PDFReviewModel: ObservableObject {
       if let original = comment.originalRevision {
         lines.append("Original review PDF SHA-256: \(original)")
       }
-      if comment.reviewState != .open { lines.append("Status: \(comment.reviewState.title)") }
+      let state = comment.reviewState(in: revision)
+      if state != .open { lines.append("Status: \(state.title)") }
+      if let verified = comment.verificationRevision, verified != revision {
+        lines.append("Verified on previous PDF SHA-256: \(verified)")
+      }
       if let note = comment.agentReply?.note, !note.isEmpty { lines.append("Agent note: \(note)") }
       for anchor in comment.passage.anchors {
         let label = anchor.revision == revision ? "Page \(anchor.page)"
@@ -800,7 +813,8 @@ final class PDFReviewModel: ObservableObject {
       document: documentURL.lastPathComponent, pdfSHA256: revision, sourceReference: reference.isEmpty ? nil : reference,
       comments: comments.map { comment in
         PDFReviewExchange.Comment(annotationID: comment.id, instruction: comment.text,
-          author: comment.isAgentAuthored ? "agent" : nil, state: comment.reviewState,
+          author: comment.isAgentAuthored ? "agent" : nil, state: comment.reviewState(in: revision),
+          verifiedPDFSHA256: comment.verificationRevision,
           agentNote: comment.agentReply?.note,
           targets: comment.passage.anchors.map { anchor in
             let rects = anchor.region.map { [$0.bounds] } ?? anchor.rectangles
@@ -900,7 +914,7 @@ final class PDFReviewModel: ObservableObject {
       guard report.reviewedPDFSHA256 == revision || report.reviewedPDFSHA256 == comment.carriedFromRevision else {
         throw PDFReviewExchangeError.wrongRevision
       }
-      if comment.reviewerVerified == true { continue }
+      if comment.reviewState(in: revision) == .verified { continue }
       if comment.agentReplyRevision == revision, report.reviewedPDFSHA256 != revision { continue }
       if comment.agentReply == reply && comment.agentReplyRevision == report.reviewedPDFSHA256 { continue }
       updates.append((index, reply))
@@ -917,14 +931,21 @@ final class PDFReviewModel: ObservableObject {
   }
 
   func verifyComment(_ id: UUID) {
-    guard let index = comments.firstIndex(where: { $0.id == id }), comments[index].reviewerVerified != true else { return }
-    mutate { comments[index].reviewerVerified = true }
+    guard let revision, let index = comments.firstIndex(where: { $0.id == id }),
+      comments[index].reviewState(in: revision) != .verified,
+      !comments[index].hasUnresolvedTarget(in: revision) else { return }
+    mutate {
+      comments[index].reviewerVerified = nil
+      comments[index].reviewerVerifiedRevision = revision
+    }
   }
 
   func reopenComment(_ id: UUID) {
-    guard let index = comments.firstIndex(where: { $0.id == id }), comments[index].reviewState != .open else { return }
+    guard let index = comments.firstIndex(where: { $0.id == id }),
+      comments[index].reviewState(in: revision) != .open || comments[index].verificationRevision != nil else { return }
     mutate {
       comments[index].reviewerVerified = nil
+      comments[index].reviewerVerifiedRevision = nil
       comments[index].agentReply = nil
       comments[index].agentReplyRevision = nil
     }

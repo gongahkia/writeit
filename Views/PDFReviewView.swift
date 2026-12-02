@@ -316,6 +316,7 @@ private struct PDFReviewFeedbackRow: View {
   let comment: PDFReviewComment
 
   var body: some View {
+    let state = comment.reviewState(in: review.revision)
     VStack(alignment: .leading, spacing: 8) {
       HStack(alignment: .top, spacing: 8) {
         if let first = comment.passage.anchors.firstIndex(where: { $0.revision == review.revision }) {
@@ -328,10 +329,10 @@ private struct PDFReviewFeedbackRow: View {
           Text(comment.text).frame(maxWidth: .infinity, alignment: .leading)
         }
         Menu {
-          if comment.reviewState != .verified {
+          if state != .verified && !comment.hasUnresolvedTarget(in: review.revision) {
             Button("Mark Verified", systemImage: "checkmark", action: { review.verifyComment(comment.id) })
           }
-          if comment.reviewState != .open {
+          if state != .open || comment.verificationRevision != nil {
             Button("Reopen Feedback", action: { review.reopenComment(comment.id) })
           }
           Divider()
@@ -344,8 +345,11 @@ private struct PDFReviewFeedbackRow: View {
         .fixedSize()
       }
 
-      Text(comment.isAgentAuthored ? "Agent · \(comment.reviewState.title)" : comment.reviewState.title).font(.caption)
-        .foregroundStyle(comment.reviewState == .verified ? Color.green : Color.secondary)
+      Text(comment.isAgentAuthored ? "Agent · \(state.title)" : state.title).font(.caption)
+        .foregroundStyle(state == .verified ? Color.green : Color.secondary)
+      if let verified = comment.verificationRevision, verified != review.revision {
+        Text("Verified on previous revision").font(.caption).foregroundStyle(.secondary)
+      }
       if let note = comment.agentReply?.note, !note.isEmpty {
         Text("Agent · \(note)").font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
       }

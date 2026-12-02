@@ -481,7 +481,7 @@ struct PDFReviewTests {
     let file = bundle.appendingPathComponent("response.json")
     try JSONEncoder().encode(report).write(to: file)
     #expect(try review.applyAgentReport(PDFReviewExchange.readReport(from: file)) == 1)
-    #expect(review.comments.first?.reviewState == .needsClarification)
+    #expect(review.comments.first?.reviewState(in: resultRevision) == .needsClarification)
 
     let addressed = PDFReviewAgentUpdate(annotationID: id, status: .addressed, note: "Moved the caption up.")
     let unknown = PDFReviewAgentUpdate(annotationID: UUID(), status: .addressed, note: nil)
@@ -489,22 +489,31 @@ struct PDFReviewTests {
       try review.applyAgentReport(PDFReviewAgentReport(version: 1, reviewedPDFSHA256: sourceRevision,
         resultPDFSHA256: resultRevision, updates: [addressed, unknown]))
     }
-    #expect(review.comments.first?.reviewState == .needsClarification)
+    #expect(review.comments.first?.reviewState(in: resultRevision) == .needsClarification)
     #expect(throws: PDFReviewExchangeError.wrongRevision) {
       try review.applyAgentReport(PDFReviewAgentReport(version: 1, reviewedPDFSHA256: sourceRevision,
         resultPDFSHA256: sourceRevision, updates: [addressed]))
     }
     #expect(try review.applyAgentReport(PDFReviewAgentReport(version: 1, reviewedPDFSHA256: sourceRevision,
       resultPDFSHA256: resultRevision, updates: [addressed])) == 1)
-    #expect(review.comments.first?.reviewState == .agentAddressed)
+    #expect(review.comments.first?.reviewState(in: resultRevision) == .agentAddressed)
     review.verifyComment(id)
     #expect(try review.applyAgentReport(report) == 0)
 
     let reopened = makeReview(store: store)
     reopened.open(updated)
-    #expect(reopened.comments.first?.reviewState == .verified)
+    #expect(reopened.comments.first?.reviewState(in: resultRevision) == .verified)
     reopened.reopenComment(id)
-    #expect(reopened.comments.first?.reviewState == .open)
+    #expect(reopened.comments.first?.reviewState(in: resultRevision) == .open)
+    reopened.undo()
+    let third = try makePDF(pages: ["Entirely different passage"])
+    defer { try? FileManager.default.removeItem(at: third) }
+    reopened.open(third, carryingFeedback: true)
+    #expect(reopened.comments.first?.verificationRevision == resultRevision)
+    #expect(reopened.comments.first?.reviewState(in: reopened.revision) != .verified)
+    #expect(reopened.feedbackText()?.contains("Verified on previous PDF SHA-256: \(resultRevision)") == true)
+    reopened.verifyComment(id)
+    #expect(reopened.comments.first?.verificationRevision == resultRevision)
   }
 
   @Test("Agent marks are recovered locally, reviewed individually, and exported as text")
