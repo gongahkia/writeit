@@ -4214,6 +4214,21 @@ struct LocalDataDeletionTests {
 }
 
 struct HistoryStoreTests {
+  @Test("The last transcript uses retained text and respects disabled history") @MainActor
+  func selectsLastTranscript() {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let history = HistoryStore(fileURL: directory.appendingPathComponent("history.sealed"), key: SymmetricKey(size: .bits256))
+    #expect(history.latestTranscript(mode: .textOnly) == nil)
+    history.append(text: "Earlier", strokes: [], mode: .textOnly, source: "Vision")
+    history.append(text: "Latest transcript", strokes: [], mode: .textOnly, source: "Vision")
+    history.append(text: "   ", strokes: [], mode: .textOnly, source: "Vision")
+    #expect(history.latestTranscript(mode: .full) == "Latest transcript")
+    #expect(history.latestTranscript(mode: .off) == nil)
+    history.clear()
+    #expect(history.latestTranscript(mode: .textOnly) == nil)
+  }
+
   @Test("retains ink only when full history is selected") @MainActor
   func retainsInkOnlyForFullHistory() throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(

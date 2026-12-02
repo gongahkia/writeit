@@ -49,6 +49,8 @@ Cloud OCR and custom providers are catalogued as future, explicit-consent capabi
 5. Press the shortcut, write, then press it again to recognize.
 6. Retry, review, or use the copied result if direct delivery is unavailable.
 
+Use the menu bar pencil to start or cancel a capture, copy your last saved transcript, switch the default recognizer or language, or open PDF Review, History, and Settings. **Copy Last Transcript** is available when History is enabled and contains a transcript. **Check for Updates** opens the repository releases page.
+
 ## Development
 
 Build and run:

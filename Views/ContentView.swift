@@ -1,6 +1,6 @@
 import SwiftUI
 
-private enum MainSection: String, CaseIterable, Identifiable {
+enum MainSection: String, CaseIterable, Identifiable {
   case capture
   case history
   case models
@@ -35,7 +35,7 @@ struct ContentView: View {
   @ObservedObject var profiles: AppProfileStore
   let profileCreator: CurrentAppProfileCreator
   let recognitionRegistry: RecognitionBackendRegistry
-  @State private var section: MainSection = .capture
+  @Binding var section: MainSection
 
   var body: some View {
     if onboarding.isActive {
@@ -217,22 +217,115 @@ private struct CaptureDashboard: View {
 
 struct MenuBarContent: View {
   @ObservedObject var capture: CaptureCoordinator
+  @ObservedObject var session: CaptureSession
   @ObservedObject var preferences: Preferences
+  @ObservedObject var history: HistoryStore
+  @ObservedObject var cloudProviders: CloudOCRProviderStore
+  let recognitionRegistry: RecognitionBackendRegistry
+  @Binding var section: MainSection
   @Environment(\.openWindow) private var openWindow
+  @Environment(\.openSettings) private var openSettings
+
+  private static let releasePage = URL(string: "https://github.com/gongahkia/writeit/releases")!
 
   var body: some View {
-    Button("Start writing") { capture.beginCapture() }
+    if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+      Text("WriteIt \(version)")
+      Divider()
+    }
+
+    captureActions
+    Button("Copy Last Transcript") {
+      if let transcript { _ = SystemAccessibilityDeliveryOperations().copy(transcript) }
+    }
+    .disabled(transcript == nil)
     Button("Open PDF Review") {
       NSApp.activate(ignoringOtherApps: true)
       openWindow(id: PDFReviewView.windowID)
     }
-    Button("Open WriteIt") {
-      NSApp.activate(ignoringOtherApps: true)
-      openWindow(id: "main")
+    Divider()
+
+    Menu("Recognition (\(selectedBackend?.displayName ?? "Unavailable"))") {
+      RecognitionBackendSelectionPicker(title: "Default recognizer", selection: $preferences.recognitionBackendID,
+                                        backends: recognitionRegistry.availableBackends)
+        .pickerStyle(.inline)
+        .disabled(!canChangeCaptureDefaults)
+      Divider()
+      Button("Manage Models…") { openMain(.models) }
     }
+    Menu("Language (\(preferences.recognitionLanguage.displayName))") {
+      Picker("Default language", selection: $preferences.recognitionLanguage) {
+        if !availableLanguages.contains(preferences.recognitionLanguage) {
+          Text("\(preferences.recognitionLanguage.displayName) (unavailable)")
+            .tag(preferences.recognitionLanguage).disabled(true)
+        }
+        ForEach(availableLanguages) { language in
+          Text(language.displayName).tag(language)
+        }
+      }
+      .pickerStyle(.inline)
+    }
+    .disabled(!canChangeCaptureDefaults || availableLanguages.isEmpty)
     Divider()
-    Text(capture.statusMessage).lineLimit(1)
+
+    Button("Open WriteIt") { showMain() }
+    Button("Open History") { openMain(.history) }
+    Button("Settings…") {
+      NSApp.activate(ignoringOtherApps: true)
+      openSettings()
+    }
+    .keyboardShortcut(",", modifiers: .command)
+    Button("Check for Updates…") { NSWorkspace.shared.open(Self.releasePage) }
     Divider()
-    Button("Quit WriteIt") { NSApp.terminate(nil) }
+    Button("Quit WriteIt") { NSApp.terminate(nil) }.keyboardShortcut("q", modifiers: .command)
+  }
+
+  @ViewBuilder private var captureActions: some View {
+    switch session.phase {
+    case .idle, .delivered:
+      Button("Start Writing", action: capture.beginCapture)
+    case .drawing:
+      Button("Recognize Writing", action: capture.submitCapture)
+      Button("Cancel Capture", action: capture.cancelCapture)
+    case .failed:
+      Button("Retry Recognition", action: capture.retryRecognition)
+      Button("Cancel Capture", action: capture.cancelCapture)
+    case .opening, .recognizing, .reviewing, .delivering:
+      Text(capture.statusMessage).lineLimit(1)
+      Button("Cancel Capture", action: capture.cancelCapture)
+    case .dismissing:
+      Text(capture.statusMessage).lineLimit(1)
+    }
+  }
+
+  private var canChangeCaptureDefaults: Bool {
+    switch session.phase {
+    case .idle, .delivered: true
+    default: false
+    }
+  }
+
+  private var transcript: String? {
+    guard session.phase != .delivering else { return nil }
+    return history.latestTranscript(mode: preferences.historyMode)
+  }
+
+  private var selectedBackend: RecognitionBackendCapabilities? {
+    recognitionRegistry.availableBackends.first { $0.identifier == preferences.recognitionBackendID }
+  }
+
+  private var availableLanguages: [RecognitionLanguage] {
+    guard let selectedBackend else { return [] }
+    return RecognitionLanguage.allCases.filter(selectedBackend.supports)
+  }
+
+  private func openMain(_ page: MainSection) {
+    section = page
+    showMain()
+  }
+
+  private func showMain() {
+    NSApp.activate(ignoringOtherApps: true)
+    openWindow(id: "main")
   }
 }

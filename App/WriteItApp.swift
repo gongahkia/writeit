@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 struct WriteItApp: App {
   @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+  @State private var section: MainSection = .capture
 
   var body: some Scene {
     WindowGroup("WriteIt", id: "main") {
@@ -38,7 +39,8 @@ struct WriteItApp: App {
         cloudProviders: appDelegate.runtime.cloudProviders,
         profiles: appDelegate.runtime.profiles,
         profileCreator: appDelegate.runtime.profileCreator,
-        recognitionRegistry: appDelegate.runtime.recognitionRegistry
+        recognitionRegistry: appDelegate.runtime.recognitionRegistry,
+        section: $section
       )
       .frame(minWidth: 820, minHeight: 560)
     }
@@ -50,10 +52,27 @@ struct WriteItApp: App {
     }
     .defaultSize(width: 1080, height: 760)
 
+    Settings {
+      TabView {
+        Tab("Capture", systemImage: "pencil.and.scribble") {
+          CaptureSettingsView(capture: appDelegate.runtime.capture, preferences: appDelegate.runtime.preferences)
+        }
+        Tab("AI & PDF Skills", systemImage: "sparkles") {
+          CleanupSettingsView(capture: appDelegate.runtime.capture, preferences: appDelegate.runtime.preferences)
+        }
+      }
+      .frame(width: 650, height: 570)
+    }
+
     MenuBarExtra("WriteIt", systemImage: "pencil.and.scribble") {
       MenuBarContent(
         capture: appDelegate.runtime.capture,
-        preferences: appDelegate.runtime.preferences
+        session: appDelegate.runtime.session,
+        preferences: appDelegate.runtime.preferences,
+        history: appDelegate.runtime.history,
+        cloudProviders: appDelegate.runtime.cloudProviders,
+        recognitionRegistry: appDelegate.runtime.recognitionRegistry,
+        section: $section
       )
     }
     .menuBarExtraStyle(.menu)

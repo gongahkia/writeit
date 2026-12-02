@@ -40,6 +40,11 @@ final class HistoryStore: ObservableObject {
   @Published private(set) var entries: [HistoryEntry]
   @Published private(set) var error: AppErrorPresentation?
 
+  func latestTranscript(mode: HistoryMode) -> String? {
+    guard mode != .off else { return nil }
+    return entries.first { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }?.text
+  }
+
   private let fileURL: URL
   private let usesKeychainKey: Bool
   private var key: SymmetricKey?
