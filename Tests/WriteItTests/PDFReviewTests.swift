@@ -507,6 +507,98 @@ struct PDFReviewTests {
     #expect(reopened.comments.first?.reviewState == .open)
   }
 
+  @Test("Agent marks are recovered locally, reviewed individually, and exported as text")
+  func reviewsAgentMarks() throws {
+    let original = try makePDF(pages: ["Target words"])
+    let revised = try makePDF(pages: ["New opening", "Target words"])
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer {
+      try? FileManager.default.removeItem(at: original)
+      try? FileManager.default.removeItem(at: revised)
+      try? FileManager.default.removeItem(at: directory)
+    }
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    let store = PDFReviewStore(directory: directory.appendingPathComponent("reviews"), key: SymmetricKey(size: .bits256))
+    let review = makeReview(store: store)
+    review.open(original)
+    let revision = try #require(review.revision)
+    let noteID = UUID()
+    let inkID = UUID()
+    let file = directory.appendingPathComponent("agent-marks.json")
+    try Data("""
+      {
+        "version": 1, "pdfSHA256": "\(revision)", "proposals": [
+          { "annotationID": "\(noteID)", "page": 1, "text": "Read this first.",
+            "target": {"x": 30, "y": 227, "width": 140, "height": 36} },
+          { "annotationID": "\(inkID)", "page": 1, "text": "Move this to the opening.",
+            "target": {"x": 30, "y": 227, "width": 140, "height": 36},
+            "strokes": [[{"x": 190, "y": 215}, {"x": 170, "y": 240}]] }
+        ]
+      }
+      """.utf8).write(to: file)
+    let batch = try PDFReviewExchange.readProposals(from: file)
+    #expect(try review.importAgentMarks(batch) == 2)
+    #expect(review.jump?.bounds == CGRect(x: 30, y: 227, width: 140, height: 36))
+    #expect(review.feedbackText() == nil)
+
+    let reopened = makeReview(store: store)
+    reopened.open(original)
+    #expect(reopened.pendingAgentMarks.map(\.id) == [noteID, inkID])
+    #expect(reopened.pendingAgentMarks.last?.agentInk?.first?.map(\.position) == [
+      CGPoint(x: 190, y: 215), CGPoint(x: 170, y: 240),
+    ])
+    reopened.dismissAgentMark(noteID)
+    reopened.acceptAgentMark(inkID, text: "Move this to the lead paragraph.")
+    #expect(reopened.pendingAgentMarks.isEmpty)
+    #expect(reopened.comments.first?.agentInk?.isEmpty == true)
+    reopened.undo()
+    #expect(reopened.pendingAgentMarks.map(\.id) == [inkID])
+    reopened.acceptAgentMark(inkID, text: "Move this to the opening.")
+    #expect(reopened.comments.first?.agentInk?.count == 1)
+    #expect(reopened.feedbackText()?.contains("Author: Agent") == true)
+    let bundle = try reopened.exportFeedback(to: directory)
+    let data = try Data(contentsOf: bundle.appendingPathComponent("feedback.json"))
+    let json = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+    let items = try #require(json["comments"] as? [[String: Any]])
+    #expect(items.count == 1)
+    #expect(items.first?["author"] as? String == "agent")
+    #expect(items.first?["instruction"] as? String == "Move this to the opening.")
+    #expect(items.first?["strokes"] == nil)
+
+    let persisted = makeReview(store: store)
+    persisted.open(original)
+    #expect(try persisted.importAgentMarks(batch) == 0)
+    #expect(persisted.pendingAgentMarks.isEmpty)
+    persisted.open(revised, carryingFeedback: true)
+    #expect(throws: PDFReviewExchangeError.wrongProposalRevision) { try persisted.importAgentMarks(batch) }
+    #expect(persisted.comments.first?.passage.pageNumbers == [2])
+    #expect(persisted.comments.first?.isAgentAuthored == true)
+    #expect(persisted.comments.first?.agentInk?.isEmpty == true)
+  }
+
+  @Test("An invalid agent mark leaves the entire batch unapplied")
+  func rejectsInvalidAgentGeometry() throws {
+    let url = try makePDF(pages: ["Target words"])
+    defer { try? FileManager.default.removeItem(at: url) }
+    let review = makeReview()
+    review.open(url)
+    let revision = try #require(review.revision)
+    let target = PDFReviewExchange.Bounds(CGRect(x: 36, y: 227, width: 120, height: 36))
+    let valid = PDFReviewAgentProposals.Proposal(annotationID: UUID(), page: 1, text: "Valid note",
+                                                 target: target, strokes: nil)
+    let bad = PDFReviewAgentProposals.Proposal(annotationID: UUID(), page: 1, text: "Out of bounds",
+      target: target, strokes: [[PDFReviewAgentInkPoint(x: 30, y: 250), PDFReviewAgentInkPoint(x: 370, y: 260)]])
+    #expect(throws: PDFReviewExchangeError.invalidProposal(bad.annotationID)) {
+      try review.importAgentMarks(PDFReviewAgentProposals(version: 1, pdfSHA256: revision, proposals: [valid, bad]))
+    }
+    #expect(review.pendingAgentMarks.isEmpty)
+    #expect(!review.canUndo)
+    #expect(try review.importAgentMarks(PDFReviewAgentProposals(version: 1, pdfSHA256: revision, proposals: [valid])) == 1)
+    review.undo()
+    #expect(review.pendingAgentMarks.isEmpty)
+    #expect(review.comments.isEmpty)
+  }
+
   private func sendStroke(_ points: [CGPoint], page: PDFPage, surface: PDFReviewDocumentView, window: NSWindow) throws {
     try sendViewStroke(points.map { surface.convert($0, from: page) }, surface: surface, window: window)
   }

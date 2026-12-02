@@ -30,10 +30,12 @@ struct PDFReviewComment: Codable, Identifiable {
   var agentReplyRevision: String?
   var reviewerVerified: Bool?
   var ink: [PDFReviewPageStroke] = []
+  var agentInk: [[PDFReviewAgentInkPoint]]?
   var text = ""
   var hasUnreadInk = false
 
   var canSave: Bool { !hasUnreadInk && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+  var isAgentAuthored: Bool { agentInk != nil }
 
   var reviewState: PDFReviewState {
     if reviewerVerified == true { return .verified }
@@ -235,6 +237,7 @@ final class PDFReviewModel: ObservableObject {
   @Published private(set) var selection: PDFReviewPassage?
   @Published private(set) var draft: PDFReviewComment?
   @Published private(set) var comments: [PDFReviewComment] = []
+  @Published private(set) var pendingAgentMarks: [PDFReviewComment] = []
   @Published private(set) var isTranscribing = false
   @Published private(set) var errorMessage: String?
   @Published private(set) var storageMessage: String?
@@ -253,6 +256,7 @@ final class PDFReviewModel: ObservableObject {
   private var generation: UUID?
   private var hasUnsavedChanges = false
   private var recognitionRequestID: UUID?
+  private var importedAgentMarkIDs: Set<UUID> = []
 
   var availableTools: [PDFReviewTool] {
     if reanchor != nil { return [.circle, .highlight, .select] }
@@ -339,7 +343,15 @@ final class PDFReviewModel: ObservableObject {
   func jumpToAnchor(commentID: UUID, index: Int) {
     guard let comment = comments.first(where: { $0.id == commentID }),
       comment.passage.anchors.indices.contains(index) else { return }
-    let anchor = comment.passage.anchors[index]
+    jumpTo(comment.passage.anchors[index])
+  }
+
+  func jumpToAgentMark(_ id: UUID) {
+    guard let anchor = pendingAgentMarks.first(where: { $0.id == id })?.passage.anchors.first else { return }
+    jumpTo(anchor)
+  }
+
+  private func jumpTo(_ anchor: PDFReviewAnchor) {
     guard anchor.revision == revision else { return }
     let rect = anchor.region?.bounds ?? anchor.rectangles.reduce(CGRect.null) { $0.union($1) }
     jump = PDFReviewJump(page: anchor.page, bounds: rect.isNull || rect.isEmpty ? nil : rect)
@@ -604,12 +616,16 @@ final class PDFReviewModel: ObservableObject {
   }
 
   private var snapshot: PDFReviewSnapshot {
-    PDFReviewSnapshot(draft: draft, comments: comments, anchorTool: anchorTool, tool: tool, sourceReference: sourceReference)
+    PDFReviewSnapshot(draft: draft, comments: comments, anchorTool: anchorTool, tool: tool,
+                      sourceReference: sourceReference, pendingAgentMarks: pendingAgentMarks,
+                      importedAgentMarkIDs: importedAgentMarkIDs)
   }
 
   private func restore(_ snapshot: PDFReviewSnapshot) {
     draft = snapshot.draft
     comments = snapshot.comments
+    pendingAgentMarks = snapshot.pendingAgentMarks ?? []
+    importedAgentMarkIDs = snapshot.importedAgentMarkIDs ?? []
     anchorTool = snapshot.anchorTool
     tool = snapshot.tool
     sourceReference = snapshot.sourceReference
@@ -703,6 +719,15 @@ final class PDFReviewModel: ObservableObject {
             strokingWithWidth: 4, lineCap: .round, lineJoin: .round, miterLimit: 1)
           if mask.intersects(border) { erasedStrokes.insert(item.stroke.id) }
         }
+        if comment.passage.anchors.contains(where: { $0.page == page && $0.revision == revision }),
+          let agentInk = comment.agentInk,
+          agentInk.contains(where: { stroke in
+            let border = PDFReviewRegion.path(for: stroke.map(\.position), closed: false).copy(
+              strokingWithWidth: 4, lineCap: .round, lineJoin: .round, miterLimit: 1)
+            return mask.intersects(border)
+          }) {
+          erasedComments.insert(comment.id)
+        }
       }
     }
     guard !erasedComments.isEmpty || !erasedStrokes.isEmpty else { return }
@@ -727,6 +752,7 @@ final class PDFReviewModel: ObservableObject {
     comment.originalRevision = source.originalRevision ?? source.passage.anchors.first?.revision
     comment.carriedFromRevision = previousRevision
     comment.ink = []
+    if comment.isAgentAuthored { comment.agentInk = [] }
     comment.passage = PDFReviewPassage(anchors: source.passage.anchors.flatMap { anchor in
       if anchor.revision == revision { return [anchor] }
       let matches = anchor.excerpts.compactMap { $0.locate(in: document) }
@@ -748,6 +774,7 @@ final class PDFReviewModel: ObservableObject {
     if !reference.isEmpty { lines.append("Source: \(reference)") }
     for (index, comment) in comments.enumerated() {
       lines.append(contentsOf: ["", "## \(index + 1). Feedback", "", "Annotation ID: \(comment.id.uuidString)"])
+      if comment.isAgentAuthored { lines.append("Author: Agent") }
       if let original = comment.originalRevision {
         lines.append("Original review PDF SHA-256: \(original)")
       }
@@ -772,7 +799,8 @@ final class PDFReviewModel: ObservableObject {
     let feedback = PDFReviewExchange.Feedback(
       document: documentURL.lastPathComponent, pdfSHA256: revision, sourceReference: reference.isEmpty ? nil : reference,
       comments: comments.map { comment in
-        PDFReviewExchange.Comment(annotationID: comment.id, instruction: comment.text, state: comment.reviewState,
+        PDFReviewExchange.Comment(annotationID: comment.id, instruction: comment.text,
+          author: comment.isAgentAuthored ? "agent" : nil, state: comment.reviewState,
           agentNote: comment.agentReply?.note,
           targets: comment.passage.anchors.map { anchor in
             let rects = anchor.region.map { [$0.bounds] } ?? anchor.rectangles
@@ -783,6 +811,76 @@ final class PDFReviewModel: ObservableObject {
           })
       })
     return try PDFReviewExchange.export(markdown: markdown, feedback: feedback, to: directory)
+  }
+
+  @discardableResult
+  func importAgentMarks(_ batch: PDFReviewAgentProposals) throws -> Int {
+    let ids = Set(batch.proposals.map(\.annotationID))
+    guard batch.version == PDFReviewExchange.version, (1...100).contains(batch.proposals.count),
+      ids.count == batch.proposals.count else { throw PDFReviewExchangeError.invalidProposals }
+    guard let document, let revision, batch.pdfSHA256 == revision else {
+      throw PDFReviewExchangeError.wrongProposalRevision
+    }
+    let existing = Dictionary(uniqueKeysWithValues: comments.map { ($0.id, $0.isAgentAuthored) })
+    var incoming: [PDFReviewComment] = []
+    for item in batch.proposals {
+      let id = item.annotationID
+      guard existing[id] != false else { throw PDFReviewExchangeError.invalidProposal(id) }
+      if importedAgentMarkIDs.contains(id) || existing[id] == true { continue }
+      let text = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+      let strokes = item.strokes ?? []
+      let bounds = item.target
+      guard Self.isValidAgentMarkText(text), (1...document.pageCount).contains(item.page),
+        let page = document.page(at: item.page - 1),
+        [bounds.x, bounds.y, bounds.width, bounds.height].allSatisfy(\.isFinite),
+        bounds.width > 0, bounds.height > 0 else { throw PDFReviewExchangeError.invalidProposal(id) }
+      let crop = page.bounds(for: .cropBox)
+      let rect = bounds.rectangle
+      let outline = [CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY),
+                     CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY)]
+      guard crop.contains(rect), let region = PDFReviewRegion(outline: outline, page: page),
+        strokes.reduce(0, { $0 + $1.count }) <= 4_096,
+        strokes.allSatisfy({ stroke in
+          stroke.count >= 2 && stroke.allSatisfy { point in
+            (crop.minX...crop.maxX).contains(point.x) && (crop.minY...crop.maxY).contains(point.y)
+          }
+        }) else { throw PDFReviewExchangeError.invalidProposal(id) }
+      let anchor = PDFReviewAnchor(revision: revision, pageNumber: item.page, page: page,
+                                   selections: page.selection(for: rect).map { [$0] } ?? [], region: region)
+      incoming.append(PDFReviewComment(id: id, passage: PDFReviewPassage(anchors: [anchor]),
+                                       agentInk: strokes, text: text))
+    }
+    if !incoming.isEmpty {
+      mutate {
+        pendingAgentMarks += incoming
+        importedAgentMarkIDs.formUnion(incoming.map(\.id))
+      }
+      jumpToAgentMark(incoming[0].id)
+    }
+    return incoming.count
+  }
+
+  func acceptAgentMark(_ id: UUID, text: String) {
+    let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard Self.isValidAgentMarkText(text),
+      let index = pendingAgentMarks.firstIndex(where: { $0.id == id }) else { return }
+    mutate {
+      var comment = pendingAgentMarks.remove(at: index)
+      if comment.text != text { comment.agentInk = [] }
+      comment.text = text
+      comments.append(comment)
+    }
+    jumpToAnchor(commentID: id, index: 0)
+  }
+
+  func dismissAgentMark(_ id: UUID) {
+    guard let index = pendingAgentMarks.firstIndex(where: { $0.id == id }) else { return }
+    mutate { pendingAgentMarks.remove(at: index) }
+  }
+
+  static func isValidAgentMarkText(_ rawText: String) -> Bool {
+    let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+    return !text.isEmpty && text.utf8.count <= 8_000
   }
 
   @discardableResult

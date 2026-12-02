@@ -121,6 +121,14 @@ struct PDFReviewView: View {
             Text(review.markHint ?? toolHint).foregroundStyle(.secondary)
           }
 
+          if !review.pendingAgentMarks.isEmpty {
+            Divider()
+            Text("Agent suggestions").font(.headline)
+            ForEach(review.pendingAgentMarks) { mark in
+              PDFReviewAgentMarkRow(review: review, mark: mark)
+            }
+          }
+
           if !review.comments.isEmpty {
             Divider()
             Text("Feedback").font(.headline)
@@ -152,7 +160,12 @@ struct PDFReviewView: View {
           }
         }
         HStack(spacing: 8) {
-          Button("Import Reply…", action: importReply).disabled(review.comments.isEmpty)
+          Menu {
+            Button("Agent Marks…", systemImage: "pencil.and.scribble", action: importAgentMarks)
+            Button("Reply…", systemImage: "text.bubble", action: importReply).disabled(review.comments.isEmpty)
+          } label: {
+            Label("Import", systemImage: "square.and.arrow.down")
+          }
           Spacer()
           Menu {
             Button("Copy Feedback", systemImage: "doc.on.doc", action: copyFeedback)
@@ -238,6 +251,64 @@ struct PDFReviewView: View {
     }
   }
 
+  private func importAgentMarks() {
+    let panel = NSOpenPanel()
+    panel.allowedContentTypes = [.json]
+    panel.prompt = "Import Marks"
+    guard panel.runModal() == .OK, let url = panel.url else { return }
+    do {
+      let count = try review.importAgentMarks(PDFReviewExchange.readProposals(from: url))
+      importMessage = count == 0 ? "These agent marks have already been imported" : nil
+    } catch {
+      exchangeError = error.localizedDescription
+    }
+  }
+}
+
+private struct PDFReviewAgentMarkRow: View {
+  @ObservedObject var review: PDFReviewModel
+  let mark: PDFReviewComment
+  @State private var isEditing = false
+  @State private var editedText = ""
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Button(mark.passage.pageLabel, systemImage: "arrow.up.left") { review.jumpToAgentMark(mark.id) }
+        .buttonStyle(.link).controlSize(.small)
+      Text(mark.text).textSelection(.enabled)
+      HStack(spacing: 8) {
+        Button("Accept") { review.acceptAgentMark(mark.id, text: mark.text) }
+        Button("Edit & Accept…") {
+          editedText = mark.text
+          isEditing = true
+        }
+        Button("Dismiss", role: .destructive) { review.dismissAgentMark(mark.id) }
+      }
+      .controlSize(.small)
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(10)
+    .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+    .sheet(isPresented: $isEditing) {
+      VStack(alignment: .leading, spacing: 12) {
+        Text("Edit agent suggestion").font(.headline)
+        TextEditor(text: $editedText).frame(minHeight: 96)
+          .accessibilityLabel("Comment text")
+        HStack {
+          Spacer()
+          Button("Cancel") { isEditing = false }.keyboardShortcut(.cancelAction)
+          Button("Accept") {
+            isEditing = false
+            review.acceptAgentMark(mark.id, text: editedText)
+          }
+          .keyboardShortcut(.defaultAction)
+          .disabled(!PDFReviewModel.isValidAgentMarkText(editedText))
+        }
+      }
+      .padding(20)
+      .frame(width: 440)
+    }
+  }
 }
 
 private struct PDFReviewFeedbackRow: View {
@@ -273,7 +344,7 @@ private struct PDFReviewFeedbackRow: View {
         .fixedSize()
       }
 
-      Text(comment.reviewState.title).font(.caption)
+      Text(comment.isAgentAuthored ? "Agent · \(comment.reviewState.title)" : comment.reviewState.title).font(.caption)
         .foregroundStyle(comment.reviewState == .verified ? Color.green : Color.secondary)
       if let note = comment.agentReply?.note, !note.isEmpty {
         Text("Agent · \(note)").font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
@@ -582,7 +653,9 @@ final class PDFReviewPageInkView: NSView {
     let annotations = review.comments + [review.draft].compactMap { $0 }
     for annotation in annotations {
       for anchor in annotation.passage.anchors where anchor.page == pageNumber && anchor.revision == review.revision {
-        if let region = anchor.region {
+        if annotation.isAgentAuthored {
+          drawAgentMark(annotation, at: anchor, pending: false, in: pdfView)
+        } else if let region = anchor.region {
           drawPath(region.outline, color: .systemOrange, width: 2, closes: true, in: pdfView)
         } else {
           NSColor.systemYellow.withAlphaComponent(0.4).setFill()
@@ -593,6 +666,11 @@ final class PDFReviewPageInkView: NSView {
         }
       }
       for item in annotation.ink where item.page == pageNumber { drawInk(item.stroke.points, in: pdfView) }
+    }
+    for mark in review.pendingAgentMarks {
+      if let anchor = mark.passage.anchors.first, anchor.page == pageNumber, anchor.revision == review.revision {
+        drawAgentMark(mark, at: anchor, pending: true, in: pdfView)
+      }
     }
     guard let gesture = pdfView.gesture else { return }
     let points = pdfView.pointsOnPage(gesture.points, page: page)
@@ -609,6 +687,55 @@ final class PDFReviewPageInkView: NSView {
                width: 12 * pdfView.scaleFactor, in: pdfView)
     case .select:
       break
+    }
+  }
+
+  private func drawAgentMark(_ mark: PDFReviewComment, at anchor: PDFReviewAnchor, pending: Bool, in pdfView: PDFView) {
+    let rect = anchor.region?.bounds ?? anchor.rectangles.reduce(CGRect.null) { $0.union($1) }
+    guard !rect.isNull, !rect.isEmpty, let strokes = mark.agentInk else { return }
+    let target = convert(pdfView.convert(rect, from: page), from: pdfView)
+    let color = NSColor(srgbRed: 0.35, green: 0.19, blue: 0.57, alpha: 1)
+    let outline = NSBezierPath(roundedRect: target, xRadius: 3, yRadius: 3)
+    outline.lineWidth = 1.5
+    if pending { outline.setLineDash([4, 3], count: 2, phase: 0) }
+    color.setStroke()
+    outline.stroke()
+    for stroke in strokes {
+      drawPath(stroke.map(\.position), color: color, width: max(1, 1.6 * pdfView.scaleFactor), in: pdfView)
+    }
+
+    let scale = min(1.5, max(0.7, pdfView.scaleFactor))
+    let padding = 5 * scale
+    let title = NSAttributedString(string: pending ? "Agent preview" : "Agent", attributes: [
+      .font: NSFont.systemFont(ofSize: 9 * scale, weight: .semibold), .foregroundColor: color,
+    ])
+    let font = NSFont(name: "BradleyHandITCTT-Bold", size: 15 * scale)
+      ?? NSFont(descriptor: NSFont.systemFont(ofSize: 15 * scale).fontDescriptor.withSymbolicTraits(.italic), size: 15 * scale)
+      ?? NSFont.systemFont(ofSize: 15 * scale)
+    let handwriting = NSAttributedString(string: strokes.isEmpty ? mark.text : "", attributes: [
+      .font: font, .foregroundColor: color,
+    ])
+    let options: NSString.DrawingOptions = [.usesLineFragmentOrigin, .truncatesLastVisibleLine]
+    let maxTextWidth = min(220 * scale, bounds.width - 4 * padding)
+    guard maxTextWidth >= title.size().width else { return }
+    let textSize = handwriting.boundingRect(with: CGSize(width: maxTextWidth, height: 48 * scale), options: options).size
+    let textHeight = handwriting.length == 0 ? 0 : min(ceil(textSize.height), 48 * scale) + 2 * scale
+    let width = min(maxTextWidth, max(ceil(textSize.width), ceil(title.size().width))) + 2 * padding
+    let height = ceil(title.size().height) + textHeight + 2 * padding
+    guard height + 2 * padding <= bounds.height else { return }
+    let x = max(bounds.minX + padding, min(target.minX, bounds.maxX - width - padding))
+    let preferredY = target.maxY + padding + height <= bounds.maxY ? target.maxY + padding : target.minY - height - padding
+    let y = max(bounds.minY + padding, min(preferredY, bounds.maxY - height - padding))
+    let label = CGRect(x: x, y: y, width: width, height: height)
+    let background = NSBezierPath(roundedRect: label, xRadius: 4, yRadius: 4)
+    NSColor.white.setFill()
+    background.fill()
+    color.withAlphaComponent(0.35).setStroke()
+    background.stroke()
+    title.draw(at: CGPoint(x: x + padding, y: label.maxY - title.size().height - padding))
+    if textHeight > 0 {
+      handwriting.draw(with: CGRect(x: x + padding, y: y + padding, width: width - 2 * padding, height: textHeight),
+                       options: options)
     }
   }
 

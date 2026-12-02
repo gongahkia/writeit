@@ -70,6 +70,8 @@ struct PDFReviewSnapshot: Codable {
   var anchorTool: PDFReviewTool = .circle
   var tool: PDFReviewTool = .circle
   var sourceReference = ""
+  var pendingAgentMarks: [PDFReviewComment]?
+  var importedAgentMarkIDs: Set<UUID>?
 }
 
 struct PDFReviewArchive: Codable {

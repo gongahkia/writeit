@@ -29,8 +29,30 @@ struct PDFReviewAgentReport: Codable {
   let updates: [PDFReviewAgentUpdate]
 }
 
+struct PDFReviewAgentProposals: Decodable {
+  struct Proposal: Decodable {
+    let annotationID: UUID
+    let page: Int
+    let text: String
+    let target: PDFReviewExchange.Bounds
+    let strokes: [[PDFReviewAgentInkPoint]]?
+  }
+
+  let version: Int
+  let pdfSHA256: String
+  let proposals: [Proposal]
+}
+
+struct PDFReviewAgentInkPoint: Codable {
+  let x: CGFloat
+  let y: CGFloat
+
+  var position: CGPoint { CGPoint(x: x, y: y) }
+}
+
 enum PDFReviewExchangeError: LocalizedError, Equatable {
   case noFeedback, invalidReport, wrongRevision, unknownAnnotation
+  case invalidProposals, wrongProposalRevision, invalidProposal(UUID)
 
   var errorDescription: String? {
     switch self {
@@ -38,6 +60,9 @@ enum PDFReviewExchangeError: LocalizedError, Equatable {
     case .invalidReport: "Choose a version 1 WriteIt reply with one update per annotation."
     case .wrongRevision: "Open the PDF revision that this reply belongs to."
     case .unknownAnnotation: "This reply includes feedback that is missing from the open review."
+    case .invalidProposals: "Choose a version 1 WriteIt agent marks file with 1–100 unique annotations."
+    case .wrongProposalRevision: "Open the exact PDF revision that these agent marks belong to."
+    case .invalidProposal(let id): "Agent mark \(id) needs text and valid coordinates on a page of this PDF."
     }
   }
 }
@@ -56,6 +81,7 @@ struct PDFReviewExchange {
   struct Comment: Encodable {
     let annotationID: UUID
     let instruction: String
+    let author: String?
     let state: PDFReviewState
     let agentNote: String?
     let targets: [Target]
@@ -70,11 +96,13 @@ struct PDFReviewExchange {
     let boundsInPDFPoints: [Bounds]
   }
 
-  struct Bounds: Encodable {
+  struct Bounds: Codable {
     let x: CGFloat
     let y: CGFloat
     let width: CGFloat
     let height: CGFloat
+
+    var rectangle: CGRect { CGRect(x: x, y: y, width: width, height: height) }
 
     init(_ rect: CGRect) {
       x = rect.minX
@@ -114,7 +142,10 @@ struct PDFReviewExchange {
       }
       ```
 
-      If you return a regenerated PDF, you can include its exact SHA-256 as `resultPDFSHA256`. The reviewer opens that PDF using **Open Revision and Carry Feedback**, then imports this reply. The reviewer verifies each change in WriteIt.
+      If you return a regenerated PDF, you can include its exact SHA-256 as `resultPDFSHA256`. The reviewer opens that PDF using **Open Revision and Carry Feedback**, then selects **Import → Reply…**. The reviewer verifies each change in WriteIt.
+
+      To propose new handwritten feedback, use the WriteIt agent handwriting SDK to produce `agent-marks.json`. The reviewer imports it through **Import → Agent Marks…** and chooses which marks to accept.
+
       """
     try Data((markdown + instructions).utf8).write(to: staging.appendingPathComponent("feedback.md"))
     try encoder.encode(feedback).write(to: staging.appendingPathComponent("feedback.json"))
@@ -123,13 +154,21 @@ struct PDFReviewExchange {
   }
 
   static func readReport(from url: URL) throws -> PDFReviewAgentReport {
+    try readJSON(from: url, failure: .invalidReport)
+  }
+
+  static func readProposals(from url: URL) throws -> PDFReviewAgentProposals {
+    try readJSON(from: url, failure: .invalidProposals)
+  }
+
+  private static func readJSON<T: Decodable>(from url: URL, failure: PDFReviewExchangeError) throws -> T {
     let limit = 2 * 1024 * 1024
     let file = try FileHandle(forReadingFrom: url)
     defer { try? file.close() }
     guard let data = try file.read(upToCount: limit + 1), data.count <= limit,
-      let report = try? JSONDecoder().decode(PDFReviewAgentReport.self, from: data) else {
-      throw PDFReviewExchangeError.invalidReport
+      let value = try? JSONDecoder().decode(T.self, from: data) else {
+      throw failure
     }
-    return report
+    return value
   }
 }

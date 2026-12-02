@@ -81,7 +81,9 @@ Choose **Open PDF Review** from the WriteIt menu bar. Use **Circle** to draw a l
 
 Click a feedback item or its page links to jump to its marks. With the earlier review open, use **Open Revision and Carry Feedback** to move confirmed comments to a regenerated PDF. Text that can be matched unambiguously is reattached. For a target that still shows its original page, choose **Re-anchor** and select, highlight, or circle the replacement in the current PDF.
 
-**Share Feedback → Save to Project** creates a folder with `feedback.md` and `feedback.json`. The Markdown includes instructions for the agent to return a `response.json`. Open the revised PDF with **Open Revision and Carry Feedback**, then use **Import Reply** to see items the agent addressed or wants clarified. Use **Mark Verified** after you check a change. **Copy Feedback** is also available from the share menu.
+**Share Feedback → Save to Project** creates a folder with `feedback.md` and `feedback.json`. The Markdown includes instructions for the agent to return a `response.json`. Open the revised PDF with **Open Revision and Carry Feedback**, then use **Import → Reply…** to see items the agent addressed or wants clarified. Use **Mark Verified** after you check a change. **Copy Feedback** is also available from the share menu.
+
+An agent can use the [agent handwriting SDK](sdk/README.md) to propose a note with text and optional pen strokes. Open the same PDF, choose **Import → Agent Marks…**, then accept, edit and accept, or dismiss each suggestion. Exported feedback includes the text and agent attribution for accepted notes.
 
 WriteIt saves drafts, ink, and feedback status in encrypted local storage. Reopen the same PDF revision to recover its review. Project exports contain note text, PDF fingerprints, annotation IDs, and target context. Use **Privacy → Delete local data → PDF reviews** to remove the app’s saved reviews.
 

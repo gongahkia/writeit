@@ -11,7 +11,7 @@ let package = Package(
       path: ".",
       exclude: [
         "Tests", "script", ".github", "dist", "release", "Packaging", ".gitignore", "docs",
-        "Package.swift", "README.md", "BUILD.md", "LICENSE", "PrivacyInfo.xcprivacy", "project.yml",
+        "Package.swift", "README.md", "BUILD.md", "LICENSE", "PrivacyInfo.xcprivacy", "project.yml", "sdk",
       ],
       sources: ["App", "Models", "Services", "Views", "Support"]
     ),
