@@ -2328,7 +2328,7 @@ struct ManifestModelInstallerTests {
       sha256: digest,
       license: "MIT",
       supportedLanguages: [.english],
-      requiresAppleSilicon: true
+      requiresAppleSilicon: false
     )
     let store = ModelStore(modelsDirectory: directory.appendingPathComponent("Models"))
 
