@@ -87,6 +87,8 @@ An agent can use the [agent handwriting SDK](sdk/README.md) to propose a note wi
 
 WriteIt saves drafts, ink, and feedback status in encrypted local storage. Reopen the same PDF revision to recover its review. Project exports contain note text, PDF fingerprints, annotation IDs, and target context. Use **Privacy → Delete local data → PDF reviews** to remove the app’s saved reviews.
 
+HTML and PowerPoint review are tracked in the [annotation backlog](TODO.md).
+
 ## License
 
 WriteIt is licensed under the [MIT License](LICENSE). Copyright © 2026 Gabriel Ong Zhe Mian.
