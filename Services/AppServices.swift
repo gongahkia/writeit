@@ -109,6 +109,7 @@ struct RecognizedTextLine: Equatable, Sendable {
   // Vision uses normalized image coordinates with the origin at the lower left.
   var bounds: CGRect?
   var words: [Word] = []
+  var isStructuredMath = false
 }
 
 struct RecognitionLanguageResolution: Equatable, Sendable {

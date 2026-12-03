@@ -12,7 +12,7 @@ struct CaptureRecognitionPipeline {
     let strokes: [InkStroke]
     let canvasSize: CGSize
     fileprivate let recognizer: any TextRecognizing
-    fileprivate let mathParts: [InlineMathInk.Piece]
+    fileprivate let mathRows: [InlineMathInk.Row]
     fileprivate let inkStyle: InkStyle
     fileprivate let literalRules: LiteralReplacementRules
     fileprivate let regexRules: RegexReplacementRules
@@ -82,8 +82,8 @@ struct CaptureRecognitionPipeline {
       strokes: ink,
       canvasSize: session.canvasSize,
       recognizer: recognizer,
-      mathParts: recognizesMath && recognizer.capabilities.isLocal
-        ? InlineMathInk.pieces(in: ink) ?? []
+      mathRows: recognizesMath && recognizer.capabilities.isLocal
+        ? InlineMathInk.structuredRows(in: ink) ?? []
         : [],
       inkStyle: preferences.inkStyle,
       literalRules: preferences.literalReplacementRules,
@@ -182,15 +182,44 @@ struct CaptureRecognitionPipeline {
   }
 
   private func recognize(_ job: Job) async throws -> RecognitionResult {
-    guard !job.mathParts.isEmpty else { return try await job.recognizer.recognize(job.request) }
+    guard !job.mathRows.isEmpty else { return try await job.recognizer.recognize(job.request) }
     var candidates: [RecognitionResult] = []
-    let expression = try await recognizeMath(job.mathParts, job: job, candidates: &candidates)
-    let confidence = candidates.map(\.confidence).reduce(0, +) / Float(max(candidates.count, 1))
+    var rows: [RecognizedTextLine] = []
+    for row in job.mathRows {
+      let text: String
+      let confidence: Float
+      let start = candidates.count
+      do {
+        text = try await recognizeMath(row.pieces, job: job, candidates: &candidates)
+        let confidences = candidates[start...].map(\.confidence)
+        confidence = confidences.reduce(0, +) / Float(max(confidences.count, 1))
+      } catch RecognitionError.failed where job.purpose == .livePreview {
+        try Task.checkCancellation()
+        let ink = InlineMathInk.Part(strokes: row.strokes, bounds: row.bounds)
+        do {
+          let fallback = try await job.recognizer.recognize(mathRequest(for: ink, job: job))
+          text = fallback.text
+          confidence = min(fallback.confidence, 0.5)
+          candidates.append(fallback)
+        } catch RecognitionError.noText {
+          continue
+        }
+      }
+      guard !text.isEmpty else { continue }
+      let canvas = job.canvasSize
+      let bounds = CGRect(
+        x: row.bounds.minX / canvas.width, y: 1 - row.bounds.maxY / canvas.height,
+        width: row.bounds.width / canvas.width, height: row.bounds.height / canvas.height)
+      rows.append(.init(text: text, confidence: confidence, bounds: bounds, isStructuredMath: true))
+    }
+    guard !rows.isEmpty else { throw RecognitionError.noText }
+    let confidence = rows.map(\.confidence).reduce(0, +) / Float(rows.count)
     return RecognitionResult(
-      text: expression,
+      text: rows.map(\.text).joined(separator: job.request.preservesLineBreaks ? "\n" : " "),
       confidence: confidence,
       backendID: candidates.first?.backendID ?? job.recognizer.capabilities.identifier,
-      languageResolution: candidates.first?.languageResolution ?? .identity(job.request.language))
+      languageResolution: candidates.first?.languageResolution ?? .identity(job.request.language),
+      lines: job.request.preservesLineBreaks ? rows : [])
   }
 
   private func recognizeMath(
@@ -205,9 +234,14 @@ struct CaptureRecognitionPipeline {
           let candidate = try await job.recognizer.recognize(mathRequest(for: ink, job: job))
           guard !candidate.text.isEmpty else { throw RecognitionError.noText }
           candidates.append(candidate)
-          strings.append(candidate.text)
+          if ink.isSingleFork && ["V", "v"].contains(candidate.text) { strings.append("y") }
+          else { strings.append(candidate.text) }
         } catch RecognitionError.noText where ink.isSingleCross {
           strings.append("x")
+        } catch RecognitionError.noText where ink.isSingleFork {
+          strings.append("y")
+        } catch RecognitionError.noText where ink.isSingleTwo {
+          strings.append("2")
         } catch RecognitionError.noText {
           throw RecognitionError.failed("Couldn’t read one part of the expression.")
         }
@@ -220,6 +254,9 @@ struct CaptureRecognitionPipeline {
         let top = try await recognizeMath(numerator, job: job, candidates: &candidates)
         let bottom = try await recognizeMath(denominator, job: job, candidates: &candidates)
         strings.append("\\frac{\(top)}{\(bottom)}")
+      case .group(let bracket, let body):
+        let text = try await recognizeMath(body, job: job, candidates: &candidates)
+        strings.append("\\left\(bracket.opening)\(text)\\right\(bracket.closing)")
       case .script(let script, let body):
         let text = try await recognizeMath(body, job: job, candidates: &candidates)
         strings.append((strings.popLast() ?? "") + "\(script.rawValue){\(text)}")

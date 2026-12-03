@@ -26,13 +26,13 @@ enum MathematicalNotationFormatter {
   private static func isMathematical(_ input: String) -> Bool {
     symbolReplacements.contains(where: { input.contains($0.0) })
       || input.range(
-      of: #"\b(?:plus|minus|times|multiplied by|divided by|over|equals|equal to|squared|cubed|square root|cube root|to the power of|less than|greater than|alpha|beta|gamma|theta|pi|sin|cos|tan|log|ln|mod)\b|\\(?:frac|sqrt)\b|\b\p{L}!|\|[^|]+\||[0-9=+*/^_⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉ⁿᵢₙ∛∜-]"#,
+      of: #"\b(?:plus|minus|times|multiplied by|divided by|over|equals|equal to|squared|cubed|square root|cube root|to the power of|less than|greater than|alpha|beta|gamma|theta|pi|sin|cos|tan|log|ln|mod)\b|\\(?:frac|sqrt|left)\b|\b\p{L}!|\|[^|]+\||[0-9=+*/^_⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉ⁿᵢₙ∛∜-]"#,
       options: [.regularExpression, .caseInsensitive]
     ) != nil
   }
 
   private static func tex(from input: String) -> String {
-    var value = formatRadicals(in: TextSanitizer.normalize(input))
+    var value = formatRadicals(in: slashFractions(in: TextSanitizer.normalize(input)))
     value = replacing(
       value,
       pattern: #"\b([[:alnum:]]+)\s+to\s+the\s+power\s+of\s+([[:alnum:]]+)\b"#,
@@ -69,6 +69,26 @@ enum MathematicalNotationFormatter {
       value = value.replacingOccurrences(of: symbol, with: replacement)
     }
     return TextSanitizer.normalize(value)
+  }
+
+  private static func slashFractions(in input: String) -> String {
+    let operand = #"(?:\([^()/]+\)|\[[^\[\]/]+\]|[0-9]+(?:\.[0-9]+)?|\p{L})"#
+    guard let pattern = try? NSRegularExpression(
+      pattern: #"(?<![\p{L}\p{N}_/.:])("# + operand + #")\s*/\s*("# + operand + #")(?![\p{L}\p{N}_/.:])"#
+    ) else { return input }
+    let matches = pattern.matches(in: input, range: NSRange(input.startIndex..., in: input))
+    var result = input
+    for match in matches.reversed() {
+      guard let span = Range(match.range, in: result),
+        let top = Range(match.range(at: 1), in: result), let bottom = Range(match.range(at: 2), in: result)
+      else { continue }
+      func ungroup(_ operand: Substring) -> Substring {
+        if operand.first == "(" || operand.first == "[" { return operand.dropFirst().dropLast() }
+        return operand
+      }
+      result.replaceSubrange(span, with: "\\frac{\(ungroup(result[top]))}{\(ungroup(result[bottom]))}")
+    }
+    return result
   }
 
   private static func formatRadicals(in input: String) -> String {

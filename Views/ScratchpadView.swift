@@ -10,6 +10,7 @@ struct ScratchpadView: View {
   @State private var tool = ScratchpadTool.pen
   @State private var format = ScratchpadOutputFormat.plainText
   @State private var exportMessage: String?
+  @AppStorage("scratchpad.preservesLineBreaks") private var preservesLineBreaks = true
 
   var body: some View {
     VStack(spacing: 0) {
@@ -116,21 +117,29 @@ struct ScratchpadView: View {
     let data = outputData
     let source = format == .richText ? nil : data.map { String(decoding: $0, as: UTF8.self) }
     return VStack(alignment: .leading, spacing: 0) {
-      HStack {
-        Text("Live output").font(.headline)
-        Spacer(minLength: 8)
-        Picker("Output format", selection: $format) {
-          ForEach(formats) { item in Text(item.title).tag(item) }
+      VStack(alignment: .leading, spacing: 8) {
+        HStack {
+          Text("Live output").font(.headline)
+          Spacer(minLength: 8)
+          Picker("Output format", selection: $format) {
+            ForEach(formats) { item in Text(item.title).tag(item) }
+          }
+          .labelsHidden()
+          .fixedSize()
         }
-        .labelsHidden()
-        .fixedSize()
+        if !format.isDiagram {
+          Toggle("Line breaks", isOn: $preservesLineBreaks)
+            .toggleStyle(.checkbox)
+            .controlSize(.small)
+            .help("Keep the handwritten rows in the preview, copied text, and exports")
+        }
       }
       .padding(12)
       Divider()
       if format == .richText, data != nil {
         ScrollView {
           VStack(alignment: .leading, spacing: 6) {
-            ForEach(Array(model.document.blocks.enumerated()), id: \.offset) { _, block in
+            ForEach(Array(model.document.richTextBlocks(preservesLineBreaks: preservesLineBreaks).enumerated()), id: \.offset) { _, block in
               switch block {
               case .line(let line):
                 Text(AttributedString(line.richText())).textSelection(.enabled)
@@ -226,14 +235,14 @@ struct ScratchpadView: View {
       guard let diagram = model.diagrams?.uml else { return nil }
       return try? UMLDiagramExportCodec.encode(diagram, format: output)
     case .richText:
-      let text = model.document.richText()
+      let text = model.document.richText(preservesLineBreaks: preservesLineBreaks)
       guard text.length > 0 else { return nil }
       return try? text.data(
         from: NSRange(location: 0, length: text.length),
         documentAttributes: [.documentType: embedsInk ? NSAttributedString.DocumentType.rtfd : .rtf])
     case .plainText, .markdownMath, .markdown, .org, .latex:
       guard model.document.hasContent, let textFormat = format.textFormat else { return nil }
-      return Data(model.document.source(as: textFormat).utf8)
+      return Data(model.document.source(as: textFormat, preservesLineBreaks: preservesLineBreaks).utf8)
     }
   }
 
@@ -242,7 +251,7 @@ struct ScratchpadView: View {
 
   private func save(_ data: Data, as format: ScratchpadOutputFormat) {
     let images = usesImageFiles ? model.document.attachments : []
-    let rich = embedsInk ? model.document.richText() : nil
+    let rich = embedsInk ? model.document.richText(preservesLineBreaks: preservesLineBreaks) : nil
     let panel = NSSavePanel()
     panel.allowedContentTypes = [embedsInk ? .rtfd : format.contentType]
     panel.nameFieldStringValue = "WriteIt Scratchpad.\(embedsInk ? "rtfd" : format.fileExtension)"

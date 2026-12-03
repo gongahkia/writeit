@@ -116,6 +116,7 @@ struct ScratchpadDocument {
     let strokes = strokes.compactMap(ScratchpadInkGeometry.horizontalMark)
     lines = recognition.map { line in
       let bounds = line.bounds.map { ScratchpadInkGeometry.canvasRect($0, canvasSize: canvasSize) }
+      if line.isStructuredMath { return Line(text: line.text, bounds: bounds) }
       let words = line.words.isEmpty
         ? line.bounds.map { [RecognizedTextLine.Word(range: 0..<line.text.count, bounds: $0)] } ?? []
         : line.words
@@ -160,18 +161,35 @@ struct ScratchpadDocument {
     attachments.sort { ($0.bounds.midY, $0.bounds.minX) < ($1.bounds.midY, $1.bounds.minX) }
   }
 
-  func source(as format: TextFormat) -> String {
+  func source(as format: TextFormat, preservesLineBreaks: Bool = true) -> String {
     blocks.map { block in
       switch block {
       case .line(let line): line.source(as: format)
       case .attachment(let image): "\n\(image.link(as: format))\n"
       }
-    }.joined(separator: "\n")
+    }.joined(separator: preservesLineBreaks ? "\n" : " ")
   }
 
-  func richText() -> NSAttributedString {
+  func richTextBlocks(preservesLineBreaks: Bool) -> [Block] {
+    guard !preservesLineBreaks else { return blocks }
+    var result: [Block] = []
+    for block in blocks {
+      if case .line(let line) = block, case .line(let previous)? = result.last {
+        let offset = previous.text.count + 1
+        let marks = previous.marks + line.marks.map {
+          Line.Mark(range: ($0.range.lowerBound + offset)..<($0.range.upperBound + offset), emphasis: $0.emphasis)
+        }
+        result[result.count - 1] = .line(Line(text: previous.text + " " + line.text, marks: marks))
+      } else {
+        result.append(block)
+      }
+    }
+    return result
+  }
+
+  func richText(preservesLineBreaks: Bool = true) -> NSAttributedString {
     let document = NSMutableAttributedString()
-    for (index, block) in blocks.enumerated() {
+    for (index, block) in richTextBlocks(preservesLineBreaks: preservesLineBreaks).enumerated() {
       if index > 0 { document.append(NSAttributedString(string: "\n")) }
       switch block {
       case .line(let line): document.append(line.richText())

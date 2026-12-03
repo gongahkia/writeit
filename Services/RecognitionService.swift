@@ -153,13 +153,16 @@ actor RecognitionService: TextRecognizing {
       throw RecognitionError.failed("Apple Vision could not analyze this capture.")
     }
     guard !candidates.isEmpty else { throw RecognitionError.noText }
-    let lines = candidates.map { TextSanitizer.normalize($0.text) }.filter { !$0.isEmpty }
+    let rows = preservesLineBreaks
+      ? VisionWritingLayout.rows(from: candidates, rightToLeft: languageResolution.resolved == .arabic)
+      : candidates
+    let lines = rows.map { TextSanitizer.normalize($0.text) }.filter { !$0.isEmpty }
     return RecognitionResult(
       text: lines.joined(separator: preservesLineBreaks ? "\n" : " "),
       confidence: candidates.map(\.confidence).reduce(0, +) / Float(candidates.count),
       backendID: "apple-vision",
       languageResolution: languageResolution,
-      lines: preservesLineBreaks ? candidates : []
+      lines: preservesLineBreaks ? rows : []
     )
   }
 

@@ -5,6 +5,17 @@ import Testing
 
 @MainActor
 struct ScratchpadDocumentTests {
+  @Test("line breaks can be preserved or flattened after formatting each equation")
+  func togglesLineBreaks() {
+    let document = ScratchpadDocument(text: "x=4\nx/y = 2\ny=?")
+    #expect(document.source(as: .latex) == "x=4\n\\frac{x}{y} = 2\ny=?")
+    #expect(document.source(as: .latex, preservesLineBreaks: false) == #"x=4 \frac{x}{y} = 2 y=?"#)
+    #expect(document.source(as: .markdownMath) == "$x=4$\n$\\frac{x}{y} = 2$\n$y=?$")
+    #expect(document.richText(preservesLineBreaks: false).string == "x=4 x/y = 2 y=?")
+    #expect(ScratchpadDocument(text: #"\left[x\right]"#).source(as: .markdownMath) == #"$\left[x\right]$"#)
+    #expect(ScratchpadDocument(text: "(x+1)/(y-1)").source(as: .latex) == #"\frac{x+1}{y-1}"#)
+  }
+
   @Test("ink emphasis follows the recognized word in rich text and markup")
   func recognizesEmphasis() {
     let words = [
