@@ -49,18 +49,34 @@ struct RecognitionResult: Equatable, Sendable {
   let confidence: Float
   let backendID: String
   let languageResolution: RecognitionLanguageResolution
+  let lines: [RecognizedTextLine]
 
   init(
     text: String,
     confidence: Float,
     backendID: String,
-    languageResolution: RecognitionLanguageResolution = .identity(.english)
+    languageResolution: RecognitionLanguageResolution = .identity(.english),
+    lines: [RecognizedTextLine] = []
   ) {
     self.text = text
     self.confidence = confidence
     self.backendID = backendID
     self.languageResolution = languageResolution
+    self.lines = lines
   }
+}
+
+struct RecognizedTextLine: Equatable, Sendable {
+  struct Word: Equatable, Sendable {
+    let range: Range<Int>
+    let bounds: CGRect
+  }
+
+  let text: String
+  let confidence: Float
+  // Vision uses normalized image coordinates with the origin at the lower left.
+  var bounds: CGRect?
+  var words: [Word] = []
 }
 
 struct RecognitionLanguageResolution: Equatable, Sendable {

@@ -54,7 +54,7 @@ struct ScratchpadView: View {
 
   private var outputPane: some View {
     let data = outputData
-    let source = data.map { String(decoding: $0, as: UTF8.self) }
+    let source = format == .richText ? nil : data.map { String(decoding: $0, as: UTF8.self) }
     return VStack(alignment: .leading, spacing: 0) {
       HStack {
         Text("Live output").font(.headline)
@@ -67,7 +67,15 @@ struct ScratchpadView: View {
       }
       .padding(12)
       Divider()
-      if let source {
+      if format == .richText, data != nil {
+        ScrollView {
+          Text(AttributedString(model.document.richText()))
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+        }
+        .accessibilityIdentifier("scratchpad.output")
+      } else if let source {
         ScrollView(format.isDiagram ? [.horizontal, .vertical] : .vertical) {
           Text(source)
             .font(.system(.body, design: .monospaced))
@@ -85,7 +93,11 @@ struct ScratchpadView: View {
       Divider()
       HStack {
         Button("Copy") {
-          if let source {
+          if format == .richText, let data {
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            exportMessage = pasteboard.setData(data, forType: .rtf) ? "Copied" : "Copy failed"
+          } else if let source {
             exportMessage = SystemAccessibilityDeliveryOperations().copy(source) ? "Copied" : "Copy failed"
           }
         }
@@ -133,13 +145,15 @@ struct ScratchpadView: View {
     case .uml(let output):
       guard let diagram = model.diagrams?.uml else { return nil }
       return try? UMLDiagramExportCodec.encode(diagram, format: output)
-    case .markdownMath:
-      guard !model.text.isEmpty else { return nil }
-      return Data(MathematicalNotationFormatter.markdown(model.text).utf8)
-    case .plainText, .markdown, .org, .latex:
-      guard !model.text.isEmpty else { return nil }
-      let text = MathematicalNotationFormatter.format(model.text, as: format.mathFormat)
-      return Data(text.utf8)
+    case .richText:
+      let text = model.document.richText()
+      guard text.length > 0 else { return nil }
+      return try? text.data(
+        from: NSRange(location: 0, length: text.length),
+        documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
+    case .plainText, .markdownMath, .markdown, .org, .latex:
+      guard !model.text.isEmpty, let textFormat = format.textFormat else { return nil }
+      return Data(model.document.source(as: textFormat).utf8)
     }
   }
 
@@ -191,16 +205,17 @@ private struct ScratchpadCanvas: View {
 }
 
 private enum ScratchpadOutputFormat: Hashable, Identifiable {
-  case plainText, markdownMath, markdown, org, latex
+  case plainText, richText, markdownMath, markdown, org, latex
   case flowchart(DiagramExportFormat)
   case uml(UMLDiagramExportFormat)
 
-  static let textFormats: [Self] = [.plainText, .markdownMath, .markdown, .org, .latex]
+  static let textFormats: [Self] = [.plainText, .richText, .markdownMath, .markdown, .org, .latex]
   var id: Self { self }
 
   var title: String {
     switch self {
     case .plainText: "Plain text"
+    case .richText: "Rich Text"
     case .markdown: "Markdown"
     case .org: "Org"
     case .latex: "LaTeX"
@@ -213,6 +228,7 @@ private enum ScratchpadOutputFormat: Hashable, Identifiable {
   var fileExtension: String {
     switch self {
     case .plainText: "txt"
+    case .richText: "rtf"
     case .markdown, .markdownMath: "md"
     case .org: "org"
     case .latex: "tex"
@@ -230,6 +246,17 @@ private enum ScratchpadOutputFormat: Hashable, Identifiable {
   }
 
   var isDiagram: Bool { !Self.textFormats.contains(self) }
+
+  var textFormat: ScratchpadDocument.TextFormat? {
+    switch self {
+    case .plainText: .plainText
+    case .markdown: .markdown
+    case .markdownMath: .markdownMath
+    case .org: .org
+    case .latex: .latex
+    case .richText, .flowchart, .uml: nil
+    }
+  }
 
   var contentType: UTType {
     switch self {

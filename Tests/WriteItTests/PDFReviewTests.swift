@@ -111,7 +111,7 @@ struct PDFReviewTests {
   }
 
   private func makeReview(
-    candidates: [VisionTextCandidate] = [VisionTextCandidate(text: "Shorten this", confidence: 0.9)],
+    candidates: [RecognizedTextLine] = [RecognizedTextLine(text: "Shorten this", confidence: 0.9)],
     store: PDFReviewStore? = nil,
     assistant: any PDFReviewAssisting = PDFReviewAssistant()
   ) -> PDFReviewModel {
@@ -950,9 +950,9 @@ struct PDFReviewTests {
 }
 
 private struct StubPDFReviewVision: VisionTextRecognizing {
-  let candidates: [VisionTextCandidate]
+  let candidates: [RecognizedTextLine]
 
-  func recognize(image: CGImage, languageIdentifier: String, customWords: [String]) throws -> [VisionTextCandidate] {
+  func recognize(image: CGImage, languageIdentifier: String, customWords: [String], includesLayout: Bool) throws -> [RecognizedTextLine] {
     candidates
   }
 }

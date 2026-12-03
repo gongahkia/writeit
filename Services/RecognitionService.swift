@@ -1,24 +1,21 @@
 import Vision
 
-struct VisionTextCandidate: Equatable, Sendable {
-  let text: String
-  let confidence: Float
-}
-
 protocol VisionTextRecognizing: Sendable {
   func recognize(
     image: CGImage,
     languageIdentifier: String,
-    customWords: [String]
-  ) throws -> [VisionTextCandidate]
+    customWords: [String],
+    includesLayout: Bool
+  ) throws -> [RecognizedTextLine]
 }
 
 struct LiveVisionTextRecognizer: VisionTextRecognizing {
   func recognize(
     image: CGImage,
     languageIdentifier: String,
-    customWords: [String]
-  ) throws -> [VisionTextCandidate] {
+    customWords: [String],
+    includesLayout: Bool
+  ) throws -> [RecognizedTextLine] {
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     request.usesLanguageCorrection = true
@@ -30,9 +27,24 @@ struct LiveVisionTextRecognizer: VisionTextRecognizing {
     return (request.results ?? [])
       .sorted { $0.boundingBox.minY > $1.boundingBox.minY }
       .compactMap { observation in
-        observation.topCandidates(1).first.map {
-          VisionTextCandidate(text: $0.string, confidence: $0.confidence)
+        guard let candidate = observation.topCandidates(1).first else { return nil }
+        let text = TextSanitizer.normalize(candidate.string)
+        guard !text.isEmpty else { return nil }
+        var line = RecognizedTextLine(text: text, confidence: candidate.confidence)
+        if includesLayout {
+          line.bounds = observation.boundingBox
+          if text == candidate.string {
+            line.words = text.split(whereSeparator: \.isWhitespace).compactMap { word in
+              let range = word.startIndex..<word.endIndex
+              guard let box = try? candidate.boundingBox(for: range) else { return nil }
+              return RecognizedTextLine.Word(
+                range: text.distance(from: text.startIndex, to: range.lowerBound)..<text.distance(
+                  from: text.startIndex, to: range.upperBound),
+                bounds: box.boundingBox)
+            }
+          }
         }
+        return line
       }
   }
 }
@@ -68,6 +80,7 @@ actor RecognitionService: TextRecognizing {
   func recognize(_ request: RecognitionRequest) async throws -> RecognitionResult {
     let vision = try recognizeWithVision(request)
     try Task.checkCancellation()
+    if request.preservesLineBreaks { return vision }
     if let local = try await enhanced.recognize(imageData: request.imageData) {
       return local.confidence > vision.confidence ? local : vision
     }
@@ -104,13 +117,14 @@ actor RecognitionService: TextRecognizing {
   ) throws
     -> RecognitionResult
   {
-    let candidates: [VisionTextCandidate]
+    let candidates: [RecognizedTextLine]
     do {
       try Task.checkCancellation()
       candidates = try vision.recognize(
         image: image,
         languageIdentifier: languageIdentifier,
-        customWords: customWords
+        customWords: customWords,
+        includesLayout: preservesLineBreaks
       )
       try Task.checkCancellation()
     } catch {
@@ -126,7 +140,8 @@ actor RecognitionService: TextRecognizing {
       text: lines.joined(separator: preservesLineBreaks ? "\n" : " "),
       confidence: candidates.map(\.confidence).reduce(0, +) / Float(candidates.count),
       backendID: "apple-vision",
-      languageResolution: languageResolution
+      languageResolution: languageResolution,
+      lines: preservesLineBreaks ? candidates : []
     )
   }
 

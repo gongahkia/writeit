@@ -5367,9 +5367,10 @@ private struct EchoVisionTextRecognizer: VisionTextRecognizing {
   func recognize(
     image: CGImage,
     languageIdentifier: String,
-    customWords: [String]
-  ) throws -> [VisionTextCandidate] {
-    [VisionTextCandidate(
+    customWords: [String],
+    includesLayout: Bool
+  ) throws -> [RecognizedTextLine] {
+    [RecognizedTextLine(
       text: ([languageIdentifier] + customWords).joined(separator: " "),
       confidence: 0.75
     )]

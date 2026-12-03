@@ -25,6 +25,7 @@ struct CaptureRecognitionPipeline {
   struct Transcript {
     let text: String
     let metadata: RecognitionCaptureMetadata?
+    var lines: [RecognizedTextLine] = []
     var notices: [String] = []
     var error: AppErrorPresentation?
   }
@@ -115,7 +116,9 @@ struct CaptureRecognitionPipeline {
       language: candidate.languageResolution.resolved,
       confidence: candidate.confidence,
       duration: max(0, Date.now.timeIntervalSince(startedAt)))
-    var transcript = Transcript(text: replacedText, metadata: metadata)
+    var transcript = Transcript(
+      text: replacedText, metadata: metadata,
+      lines: replacedText == candidate.text ? candidate.lines : [])
     if candidate.languageResolution.usedFallback {
       transcript.notices.append(
         "Used English because \(candidate.languageResolution.requested.displayName) is unavailable.")

@@ -5,6 +5,7 @@ import Combine
 final class ScratchpadModel: ObservableObject {
   let session = CaptureSession()
   @Published private(set) var text = ""
+  @Published private(set) var document = ScratchpadDocument()
   @Published private(set) var diagrams: CaptureRecognitionPipeline.Diagrams?
   @Published private(set) var isUpdating = false
   @Published private(set) var message: String?
@@ -72,6 +73,7 @@ final class ScratchpadModel: ObservableObject {
     beginUpdate()
     guard !session.strokes.isEmpty else {
       text = ""
+      document = ScratchpadDocument()
       diagrams = nil
       isUpdating = false
       return
@@ -100,6 +102,8 @@ final class ScratchpadModel: ObservableObject {
       let nextDiagrams = try await recognition.diagrams(job, text: transcript.text)
       try Task.checkCancellation()
       text = transcript.text
+      document = ScratchpadDocument(
+        text: transcript.text, recognition: transcript.lines, strokes: job.strokes, canvasSize: job.canvasSize)
       diagrams = nextDiagrams.isEmpty ? nil : nextDiagrams
       message = transcript.notices.first
       if text.isEmpty && diagrams == nil { message = RecognitionError.noText.errorDescription }
@@ -114,6 +118,7 @@ final class ScratchpadModel: ObservableObject {
 
   private func finishWithError(_ error: Error) {
     text = ""
+    document = ScratchpadDocument()
     diagrams = nil
     message = AppErrorPresentation.recognition(error).message
     isUpdating = false
