@@ -882,7 +882,9 @@ final class PDFReviewModel: ObservableObject {
     }
   }
 
-  func transcribe(language: RecognitionLanguage, style: InkStyle) async {
+  func transcribe(
+    language: RecognitionLanguage, secondaryLanguage: RecognitionLanguage? = nil, style: InkStyle
+  ) async {
     guard let draft, let document, !isTranscribing, !isRunningAssistant else { return }
     let groups = Dictionary(grouping: draft.ink, by: \.page)
     guard !groups.isEmpty else {
@@ -905,7 +907,7 @@ final class PDFReviewModel: ObservableObject {
         else { throw RecognitionError.invalidImage }
         do {
           let recognized = try await recognition.recognizeWithVision(
-            RecognitionRequest(imageData: image, language: language)
+            RecognitionRequest(imageData: image, language: language, secondaryLanguage: secondaryLanguage)
           )
           try Task.checkCancellation()
           guard recognitionRequestID == requestID else { return }

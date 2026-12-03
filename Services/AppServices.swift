@@ -8,8 +8,28 @@ enum RecognitionLanguage: String, CaseIterable, Codable, Sendable, Identifiable,
   case spanish = "es-ES"
   case italian = "it-IT"
   case portuguese = "pt-PT"
+  case chineseSimplified = "zh-Hans"
+  case chineseTraditional = "zh-Hant"
+  case japanese = "ja-JP"
+  case korean = "ko-KR"
+  case russian = "ru-RU"
+  case ukrainian = "uk-UA"
+  case thai = "th-TH"
+  case vietnamese = "vi-VN"
+  case arabic = "ar-SA"
+
+  static let sharedOCRLanguages: Set<Self> = [.english, .french, .german, .spanish, .italian, .portuguese]
 
   var id: String { rawValue }
+  var isChinese: Bool { self == .chineseSimplified || self == .chineseTraditional }
+
+  func canPairInVision(with other: Self) -> Bool {
+    guard self != other else { return false }
+    if isChinese { return other == .english || other.isChinese }
+    if other.isChinese { return self == .english }
+    return true
+  }
+
   var displayName: String {
     switch self {
     case .english: "English"
@@ -18,6 +38,15 @@ enum RecognitionLanguage: String, CaseIterable, Codable, Sendable, Identifiable,
     case .spanish: "Spanish"
     case .italian: "Italian"
     case .portuguese: "Portuguese"
+    case .chineseSimplified: "Chinese (Simplified)"
+    case .chineseTraditional: "Chinese (Traditional)"
+    case .japanese: "Japanese"
+    case .korean: "Korean"
+    case .russian: "Russian"
+    case .ukrainian: "Ukrainian"
+    case .thai: "Thai"
+    case .vietnamese: "Vietnamese"
+    case .arabic: "Arabic"
     }
   }
 }
@@ -25,6 +54,7 @@ enum RecognitionLanguage: String, CaseIterable, Codable, Sendable, Identifiable,
 struct RecognitionRequest: Sendable {
   let imageData: Data
   let language: RecognitionLanguage
+  let secondaryLanguage: RecognitionLanguage?
   let allowsCloudOCR: Bool
   let customWords: CustomWordList
   let preservesLineBreaks: Bool
@@ -32,12 +62,14 @@ struct RecognitionRequest: Sendable {
   init(
     imageData: Data,
     language: RecognitionLanguage,
+    secondaryLanguage: RecognitionLanguage? = nil,
     allowsCloudOCR: Bool = false,
     customWords: CustomWordList = CustomWordList(words: []),
     preservesLineBreaks: Bool = false
   ) {
     self.imageData = imageData
     self.language = language
+    self.secondaryLanguage = secondaryLanguage
     self.allowsCloudOCR = allowsCloudOCR
     self.customWords = customWords
     self.preservesLineBreaks = preservesLineBreaks
@@ -82,6 +114,8 @@ struct RecognizedTextLine: Equatable, Sendable {
 struct RecognitionLanguageResolution: Equatable, Sendable {
   let requested: RecognitionLanguage
   let resolved: RecognitionLanguage
+  var requestedSecondary: RecognitionLanguage?
+  var resolvedSecondary: RecognitionLanguage?
 
   var usedFallback: Bool { requested != resolved }
 
@@ -102,10 +136,16 @@ struct RecognitionBackendCapabilities: Sendable, Equatable {
     supportedLanguages.contains(language)
   }
 
-  func resolve(_ requested: RecognitionLanguage) -> RecognitionLanguageResolution? {
-    if supports(requested) { return .identity(requested) }
-    guard supports(.english) else { return nil }
-    return RecognitionLanguageResolution(requested: requested, resolved: .english)
+  func resolve(
+    _ requested: RecognitionLanguage, secondary: RecognitionLanguage? = nil
+  ) -> RecognitionLanguageResolution? {
+    let primary: RecognitionLanguage = supports(requested) ? requested : .english
+    guard supports(primary) else { return nil }
+    let resolvedSecondary = secondary.flatMap {
+      supports($0) && primary.canPairInVision(with: $0) ? $0 : nil
+    }
+    return RecognitionLanguageResolution(
+      requested: requested, resolved: primary, requestedSecondary: secondary, resolvedSecondary: resolvedSecondary)
   }
 }
 

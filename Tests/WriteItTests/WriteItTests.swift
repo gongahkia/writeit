@@ -484,6 +484,7 @@ struct ConfigurationArchiveTests {
     let preferences = Preferences(defaults: defaults)
     preferences.captureMode = .penUpDelay
     preferences.recognitionLanguage = .french
+    preferences.secondaryRecognitionLanguage = .english
     preferences.mathematicalNotationFormat = .mathJax
     preferences.flowchartDirection = .bottomToTop
     preferences.customWords = CustomWordList(words: ["WriteIt", "Café"])
@@ -522,6 +523,7 @@ struct ConfigurationArchiveTests {
 
     #expect(decoded == archive)
     #expect(decoded.preferences.customWords.words == ["WriteIt", "Café"])
+    #expect(decoded.preferences.secondaryRecognitionLanguage == .english)
     #expect(decoded.preferences.mathematicalNotationFormat == .mathJax)
     #expect(decoded.preferences.flowchartDirection == .bottomToTop)
     #expect(decoded.profiles.first?.overrides.aiCleanupConsent?.allowsAICleanup == true)
@@ -562,6 +564,7 @@ struct ConfigurationArchiveTests {
       JSONSerialization.data(withJSONObject: object))
 
     #expect(decoded.schemaVersion == 1)
+    #expect(decoded.preferences.secondaryRecognitionLanguage == nil)
     #expect(decoded.preferences.mathematicalNotationFormat == .plainText)
     #expect(decoded.preferences.flowchartDirection == .leftToRight)
   }
@@ -1739,7 +1742,7 @@ struct RecognitionContractTests {
   @Test("Latin language metadata covers the supported v1 choices")
   func latinLanguageMetadata() {
     #expect(
-      RecognitionLanguage.allCases.map(\.displayName) == [
+      RecognitionLanguage.allCases.filter(RecognitionLanguage.sharedOCRLanguages.contains).map(\.displayName) == [
         "English", "French", "German", "Spanish", "Italian", "Portuguese",
       ])
   }
@@ -1769,6 +1772,31 @@ struct RecognitionContractTests {
 
     #expect(result.text == "fr-FR WriteIt")
     #expect(result.languageResolution == .identity(.french))
+  }
+
+  @Test("Vision gets an ordered pair, with Chinese first when paired with English")
+  func routesTwoLanguagesThroughVision() async throws {
+    let service = RecognitionService(
+      capabilities: visionCapabilities([.english, .french, .chineseSimplified]),
+      visionLanguageIdentifiers: [.english: "en-US", .french: "fr-FR", .chineseSimplified: "zh-Hans"],
+      vision: EchoVisionTextRecognizer())
+    let image = try handwritingImageData()
+
+    let latin = try await service.recognize(RecognitionRequest(
+      imageData: image, language: .french, secondaryLanguage: .english))
+    #expect(latin.text == "fr-FR en-US")
+    #expect(latin.languageResolution.resolvedSecondary == .english)
+
+    let chinese = try await service.recognize(RecognitionRequest(
+      imageData: image, language: .english, secondaryLanguage: .chineseSimplified))
+    #expect(chinese.text == "zh-Hans en-US")
+    #expect(chinese.languageResolution.resolvedSecondary == .chineseSimplified)
+
+    let incompatible = try await service.recognize(RecognitionRequest(
+      imageData: image, language: .french, secondaryLanguage: .chineseSimplified))
+    #expect(incompatible.text == "fr-FR")
+    #expect(incompatible.languageResolution.requestedSecondary == .chineseSimplified)
+    #expect(incompatible.languageResolution.resolvedSecondary == nil)
   }
 
   @Test("routes unsupported Vision languages through the English fallback")
@@ -3704,7 +3732,10 @@ struct PreferencesTests {
     let defaults = makeDefaults()
     let preferences = Preferences(defaults: defaults)
     preferences.recognitionLanguage = .italian
-    #expect(Preferences(defaults: defaults).recognitionLanguage == .italian)
+    preferences.secondaryRecognitionLanguage = .french
+    let restored = Preferences(defaults: defaults)
+    #expect(restored.recognitionLanguage == .italian)
+    #expect(restored.secondaryRecognitionLanguage == .french)
   }
 
   @Test("persists the global recognition backend")
@@ -5366,12 +5397,12 @@ private func visionCapabilities(
 private struct EchoVisionTextRecognizer: VisionTextRecognizing {
   func recognize(
     image: CGImage,
-    languageIdentifier: String,
+    languageIdentifiers: [String],
     customWords: [String],
     includesLayout: Bool
   ) throws -> [RecognizedTextLine] {
     [RecognizedTextLine(
-      text: ([languageIdentifier] + customWords).joined(separator: " "),
+      text: (languageIdentifiers + customWords).joined(separator: " "),
       confidence: 0.75
     )]
   }

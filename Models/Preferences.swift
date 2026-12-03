@@ -31,6 +31,9 @@ final class Preferences: ObservableObject {
   @Published var recognitionLanguage: RecognitionLanguage {
     didSet { save(recognitionLanguage, key: .recognitionLanguage) }
   }
+  @Published var secondaryRecognitionLanguage: RecognitionLanguage? {
+    didSet { save(secondaryRecognitionLanguage, key: .secondaryRecognitionLanguage) }
+  }
   @Published var recognitionBackendID: String {
     didSet { save(recognitionBackendID, key: .recognitionBackendID) }
   }
@@ -126,6 +129,8 @@ final class Preferences: ObservableObject {
       .clipboardHandling, from: defaults, fallback: ClipboardHandling.restorePrevious)
     let recognitionLanguageResult = Self.load(
       .recognitionLanguage, from: defaults, fallback: RecognitionLanguage.english)
+    let secondaryLanguageResult = Self.load(
+      .secondaryRecognitionLanguage, from: defaults, fallback: Optional<RecognitionLanguage>.none)
     let recognitionBackendIDResult = Self.load(
       .recognitionBackendID, from: defaults, fallback: "apple-vision")
     let customWordsResult = Self.load(
@@ -150,6 +155,7 @@ final class Preferences: ObservableObject {
     clipboardHandling = clipboardHandlingResult.value
     verifyPasteDelivery = defaults.bool(forKey: Key.verifyPasteDelivery.rawValue)
     recognitionLanguage = recognitionLanguageResult.value
+    secondaryRecognitionLanguage = secondaryLanguageResult.value
     recognitionBackendID = recognitionBackendIDResult.value
     customWords = customWordsResult.value
     literalReplacementRules = literalReplacementRulesResult.value
@@ -183,6 +189,7 @@ final class Preferences: ObservableObject {
       outputStrategyResult.error,
       clipboardHandlingResult.error,
       recognitionLanguageResult.error,
+      secondaryLanguageResult.error,
       recognitionBackendIDResult.error,
       customWordsResult.error,
       literalReplacementRulesResult.error,
@@ -212,6 +219,7 @@ final class Preferences: ObservableObject {
     case clipboardHandling
     case verifyPasteDelivery
     case recognitionLanguage
+    case secondaryRecognitionLanguage
     case recognitionBackendID
     case customWords
     case literalReplacementRules
@@ -364,6 +372,7 @@ final class Preferences: ObservableObject {
     clipboardHandling = configuration.clipboardHandling
     verifyPasteDelivery = configuration.verifyPasteDelivery
     recognitionLanguage = configuration.recognitionLanguage
+    secondaryRecognitionLanguage = configuration.secondaryRecognitionLanguage
     recognitionBackendID = configuration.recognitionBackendID
     customWords = configuration.customWords
     literalReplacementRules = configuration.literalReplacementRules

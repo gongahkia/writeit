@@ -952,7 +952,7 @@ struct PDFReviewTests {
 private struct StubPDFReviewVision: VisionTextRecognizing {
   let candidates: [RecognizedTextLine]
 
-  func recognize(image: CGImage, languageIdentifier: String, customWords: [String], includesLayout: Bool) throws -> [RecognizedTextLine] {
+  func recognize(image: CGImage, languageIdentifiers: [String], customWords: [String], includesLayout: Bool) throws -> [RecognizedTextLine] {
     candidates
   }
 }

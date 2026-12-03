@@ -237,6 +237,7 @@ final class ScratchpadModel: ObservableObject {
     }
     let request = RecognitionRequest(
       imageData: review.png, language: recognition.preferences.recognitionLanguage,
+      secondaryLanguage: cloud ? nil : recognition.preferences.secondaryRecognitionLanguage,
       allowsCloudOCR: cloud, customWords: recognition.preferences.customWords, preservesLineBreaks: true)
     if case .localModel = route {
       guard let vision = recognizer as? RecognitionService else {

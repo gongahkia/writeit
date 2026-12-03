@@ -115,13 +115,15 @@ struct OnboardingView: View {
 
   @ViewBuilder
   private var recognitionSetup: some View {
-    Picker("Recognition language", selection: $preferences.recognitionLanguage) {
-      ForEach(RecognitionLanguage.allCases) { Text($0.displayName).tag($0) }
-    }
+    let backends = recognitionRegistry.availableBackends
+    let selected = backends.first { $0.identifier == preferences.recognitionBackendID }
+    RecognitionLanguagePicker(
+      title: "Recognition language", selection: $preferences.recognitionLanguage,
+      languages: selected.map { backend in RecognitionLanguage.allCases.filter(backend.supports) } ?? [])
     RecognitionBackendSelectionPicker(
       title: "Recognition backend",
       selection: $preferences.recognitionBackendID,
-      backends: recognitionRegistry.availableBackends
+      backends: backends
     )
     Label(
       recognitionSelection.message,

@@ -52,14 +52,6 @@ struct CaptureRecognitionPipeline {
   ) throws -> Job {
     let bundleID = session.foregroundBundleIdentifier
     let localPreview = purpose == .livePreview
-    let request = RecognitionRequest(
-      imageData: imageData,
-      language: profileOverrideResolver.value(
-        for: bundleID, override: \.recognitionLanguage, global: preferences.recognitionLanguage),
-      allowsCloudOCR: !localPreview && profileOverrideResolver.allowsCloudOCR(for: bundleID),
-      customWords: profileOverrideResolver.value(
-        for: bundleID, override: \.customWords, global: preferences.customWords),
-      preservesLineBreaks: localPreview)
     let selectedID = profileOverrideResolver.value(
       for: bundleID, override: \.recognitionBackendID, global: preferences.recognitionBackendID)
     let backendID: String
@@ -73,6 +65,15 @@ struct CaptureRecognitionPipeline {
       backendID = selectedID
     }
     let recognizer = try recognitionRegistry.recognizer(for: backendID)
+    let request = RecognitionRequest(
+      imageData: imageData,
+      language: profileOverrideResolver.value(
+        for: bundleID, override: \.recognitionLanguage, global: preferences.recognitionLanguage),
+      secondaryLanguage: recognizer.capabilities.isLocal ? preferences.secondaryRecognitionLanguage : nil,
+      allowsCloudOCR: !localPreview && profileOverrideResolver.allowsCloudOCR(for: bundleID),
+      customWords: profileOverrideResolver.value(
+        for: bundleID, override: \.customWords, global: preferences.customWords),
+      preservesLineBreaks: localPreview)
     let allowsDiagramTranslation = !localPreview && preferences.aiDiagramFallbackEnabled
       && profileOverrideResolver.allowsAIDiagramTranslation(for: bundleID, globalConsent: preferences.aiDiagramConsent)
     let ink = strokes ?? session.strokes
@@ -125,6 +126,13 @@ struct CaptureRecognitionPipeline {
       transcript.notices.append(
         "Used English because \(candidate.languageResolution.requested.displayName) is unavailable.")
     }
+    if let secondary = candidate.languageResolution.requestedSecondary,
+      secondary != candidate.languageResolution.resolved,
+      secondary != candidate.languageResolution.resolvedSecondary
+    {
+      transcript.notices.append(
+        "This recognizer couldn’t pair \(secondary.displayName) with \(candidate.languageResolution.resolved.displayName).")
+    }
     guard job.purpose == .quickRecord else { return transcript }
     do {
       transcript = Transcript(
@@ -168,7 +176,9 @@ struct CaptureRecognitionPipeline {
     guard let image = CaptureSession.renderedImageData(
       strokes: translated, canvasSize: crop.size, style: style, outputSize: output)
     else { throw RecognitionError.invalidImage }
-    return RecognitionRequest(imageData: image, language: job.request.language, customWords: job.request.customWords)
+    return RecognitionRequest(
+      imageData: image, language: job.request.language,
+      secondaryLanguage: job.request.secondaryLanguage, customWords: job.request.customWords)
   }
 
   private func recognize(_ job: Job) async throws -> RecognitionResult {

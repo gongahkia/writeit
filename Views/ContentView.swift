@@ -261,16 +261,13 @@ struct MenuBarContent: View {
       Button("Manage Models…") { openMain(.models) }
     }
     Menu("Language (\(preferences.recognitionLanguage.displayName))") {
-      Picker("Default language", selection: $preferences.recognitionLanguage) {
-        if !availableLanguages.contains(preferences.recognitionLanguage) {
-          Text("\(preferences.recognitionLanguage.displayName) (unavailable)")
-            .tag(preferences.recognitionLanguage).disabled(true)
-        }
-        ForEach(availableLanguages) { language in
-          Text(language.displayName).tag(language)
-        }
-      }
-      .pickerStyle(.inline)
+      RecognitionLanguagePicker(
+        title: "Primary language", selection: $preferences.recognitionLanguage, languages: availableLanguages)
+        .pickerStyle(.inline)
+      Divider()
+      SecondaryRecognitionLanguagePicker(
+        selection: $preferences.secondaryRecognitionLanguage,
+        primary: preferences.recognitionLanguage, onDeviceLanguages: onDeviceLanguages)
     }
     .disabled(!canChangeCaptureDefaults || availableLanguages.isEmpty)
     Divider()
@@ -324,6 +321,11 @@ struct MenuBarContent: View {
   private var availableLanguages: [RecognitionLanguage] {
     guard let selectedBackend else { return [] }
     return RecognitionLanguage.allCases.filter(selectedBackend.supports)
+  }
+
+  private var onDeviceLanguages: [RecognitionLanguage] {
+    guard let backend = recognitionRegistry.availableBackends.first(where: \.isLocal) else { return [] }
+    return RecognitionLanguage.allCases.filter(backend.supports)
   }
 
   private func openMain(_ page: MainSection) {

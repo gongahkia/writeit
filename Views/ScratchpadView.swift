@@ -55,6 +55,7 @@ struct ScratchpadView: View {
       model.setMathRecognition(enabled)
     }
     .onChange(of: preferences.recognitionLanguage) { _, _ in model.refresh() }
+    .onChange(of: preferences.secondaryRecognitionLanguage) { _, _ in model.refresh() }
     .onChange(of: preferences.recognitionBackendID) { _, _ in model.refresh() }
   }
 

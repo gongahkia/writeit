@@ -49,9 +49,12 @@ struct CaptureSettingsView: View {
           }
           Toggle("Verify paste when available", isOn: $preferences.verifyPasteDelivery)
         }
-        Picker("Recognition language", selection: $preferences.recognitionLanguage) {
-          ForEach(RecognitionLanguage.allCases) { Text($0.displayName).tag($0) }
-        }
+        RecognitionLanguagePicker(
+          title: "Recognition language", selection: $preferences.recognitionLanguage,
+          languages: recognitionLanguages)
+        SecondaryRecognitionLanguagePicker(
+          selection: $preferences.secondaryRecognitionLanguage,
+          primary: preferences.recognitionLanguage, onDeviceLanguages: onDeviceLanguages)
         Picker("Mathematics output", selection: $preferences.mathematicalNotationFormat) {
           ForEach(MathematicalNotationFormat.allCases) { Text($0.title).tag($0) }
         }
@@ -93,6 +96,21 @@ struct CaptureSettingsView: View {
     .padding(20)
     .navigationTitle("Capture")
     .onChange(of: preferences.shortcut) { _, _ in capture.restartShortcutMonitor() }
+  }
+
+  private var backends: [RecognitionBackendCapabilities] {
+    capture.recognitionPipeline.recognitionRegistry.availableBackends
+  }
+
+  private var recognitionLanguages: [RecognitionLanguage] {
+    guard let backend = backends.first(where: { $0.identifier == preferences.recognitionBackendID })
+      ?? backends.first(where: \.isLocal) else { return [] }
+    return RecognitionLanguage.allCases.filter(backend.supports)
+  }
+
+  private var onDeviceLanguages: [RecognitionLanguage] {
+    guard let backend = backends.first(where: \.isLocal) else { return [] }
+    return RecognitionLanguage.allCases.filter(backend.supports)
   }
 }
 

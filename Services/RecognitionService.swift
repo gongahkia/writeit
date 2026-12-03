@@ -3,7 +3,7 @@ import Vision
 protocol VisionTextRecognizing: Sendable {
   func recognize(
     image: CGImage,
-    languageIdentifier: String,
+    languageIdentifiers: [String],
     customWords: [String],
     includesLayout: Bool
   ) throws -> [RecognizedTextLine]
@@ -12,14 +12,14 @@ protocol VisionTextRecognizing: Sendable {
 struct LiveVisionTextRecognizer: VisionTextRecognizing {
   func recognize(
     image: CGImage,
-    languageIdentifier: String,
+    languageIdentifiers: [String],
     customWords: [String],
     includesLayout: Bool
   ) throws -> [RecognizedTextLine] {
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
-    request.usesLanguageCorrection = true
-    request.recognitionLanguages = [languageIdentifier]
+    request.usesLanguageCorrection = !languageIdentifiers.contains(where: { $0.hasPrefix("zh-") })
+    request.recognitionLanguages = languageIdentifiers
     request.customWords = customWords
     request.minimumTextHeight = 0.012
     let handler = VNImageRequestHandler(cgImage: image)
@@ -80,7 +80,7 @@ actor RecognitionService: TextRecognizing {
   func recognize(_ request: RecognitionRequest) async throws -> RecognitionResult {
     let vision = try recognizeWithVision(request)
     try Task.checkCancellation()
-    if request.preservesLineBreaks { return vision }
+    if request.preservesLineBreaks || request.language != .english || request.secondaryLanguage != nil { return vision }
     if let local = try await enhanced.recognize(imageData: request.imageData) {
       return local.confidence > vision.confidence ? local : vision
     }
@@ -101,16 +101,25 @@ actor RecognitionService: TextRecognizing {
     guard let preprocessed = HandwritingImagePreprocessor.process(request.imageData) else {
       throw RecognitionError.invalidImage
     }
-    guard let languageResolution = capabilities.resolve(request.language),
+    guard let languageResolution = capabilities.resolve(request.language, secondary: request.secondaryLanguage),
       let languageIdentifier = visionLanguageIdentifiers[languageResolution.resolved]
     else {
       throw RecognitionError.unavailable(
         "Apple Vision does not support \(request.language.displayName) on this Mac."
       )
     }
+    var languageIdentifiers = [languageIdentifier]
+    if let secondary = languageResolution.resolvedSecondary, let identifier = visionLanguageIdentifiers[secondary] {
+      // Vision expects the Chinese recognizer to precede English when the two are paired.
+      if secondary.isChinese && !languageResolution.resolved.isChinese {
+        languageIdentifiers.insert(identifier, at: 0)
+      } else {
+        languageIdentifiers.append(identifier)
+      }
+    }
     return try runVision(
       preprocessed.image,
-      languageIdentifier: languageIdentifier,
+      languageIdentifiers: languageIdentifiers,
       languageResolution: languageResolution,
       customWords: request.customWords.words,
       preservesLineBreaks: request.preservesLineBreaks
@@ -119,7 +128,7 @@ actor RecognitionService: TextRecognizing {
 
   private func runVision(
     _ image: CGImage,
-    languageIdentifier: String,
+    languageIdentifiers: [String],
     languageResolution: RecognitionLanguageResolution,
     customWords: [String],
     preservesLineBreaks: Bool
@@ -131,7 +140,7 @@ actor RecognitionService: TextRecognizing {
       try Task.checkCancellation()
       candidates = try vision.recognize(
         image: image,
-        languageIdentifier: languageIdentifier,
+        languageIdentifiers: languageIdentifiers,
         customWords: customWords,
         includesLayout: preservesLineBreaks
       )
@@ -193,12 +202,13 @@ actor RecognitionService: TextRecognizing {
     for language: RecognitionLanguage,
     in identifiers: [String]
   ) -> String? {
-    identifiers.first(where: { $0.caseInsensitiveCompare(language.rawValue) == .orderedSame })
-      ?? identifiers.first(where: {
-        $0.split(separator: "-").first?.caseInsensitiveCompare(
-          language.rawValue.split(separator: "-").first ?? ""
-        ) == .orderedSame
-      })
+    let exact = identifiers.first { $0.caseInsensitiveCompare(language.rawValue) == .orderedSame }
+    if exact != nil || language.isChinese { return exact }
+    return identifiers.first {
+      $0.split(separator: "-").first?.caseInsensitiveCompare(
+        language.rawValue.split(separator: "-").first ?? ""
+      ) == .orderedSame
+    }
   }
 }
 

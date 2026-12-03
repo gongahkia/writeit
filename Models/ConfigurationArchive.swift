@@ -28,6 +28,7 @@ struct ConfigurationPreferences: Codable, Equatable {
   let clipboardHandling: ClipboardHandling
   let verifyPasteDelivery: Bool
   let recognitionLanguage: RecognitionLanguage
+  let secondaryRecognitionLanguage: RecognitionLanguage?
   let recognitionBackendID: String
   let customWords: CustomWordList
   let literalReplacementRules: LiteralReplacementRules
@@ -54,6 +55,7 @@ struct ConfigurationPreferences: Codable, Equatable {
     clipboardHandling = preferences.clipboardHandling
     verifyPasteDelivery = preferences.verifyPasteDelivery
     recognitionLanguage = preferences.recognitionLanguage
+    secondaryRecognitionLanguage = preferences.secondaryRecognitionLanguage
     recognitionBackendID = preferences.recognitionBackendID
     customWords = preferences.customWords
     literalReplacementRules = preferences.literalReplacementRules
@@ -93,6 +95,8 @@ struct ConfigurationPreferences: Codable, Equatable {
     clipboardHandling = try container.decode(ClipboardHandling.self, forKey: .clipboardHandling)
     verifyPasteDelivery = try container.decode(Bool.self, forKey: .verifyPasteDelivery)
     recognitionLanguage = try container.decode(RecognitionLanguage.self, forKey: .recognitionLanguage)
+    secondaryRecognitionLanguage = try container.decodeIfPresent(
+      RecognitionLanguage.self, forKey: .secondaryRecognitionLanguage)
     recognitionBackendID = try container.decode(String.self, forKey: .recognitionBackendID)
     customWords = try container.decode(CustomWordList.self, forKey: .customWords)
     literalReplacementRules = try container.decode(
@@ -124,6 +128,7 @@ struct ConfigurationPreferences: Codable, Equatable {
     case clipboardHandling
     case verifyPasteDelivery
     case recognitionLanguage
+    case secondaryRecognitionLanguage
     case recognitionBackendID
     case customWords
     case literalReplacementRules

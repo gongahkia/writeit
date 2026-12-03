@@ -23,7 +23,7 @@ actor GoogleVisionRecognitionService: TextRecognizing, CloudCredentialValidating
   nonisolated let capabilities = RecognitionBackendCapabilities(
     identifier: "google-cloud-vision",
     displayName: "Google Cloud Vision",
-    supportedLanguages: Set(RecognitionLanguage.allCases),
+    supportedLanguages: RecognitionLanguage.sharedOCRLanguages,
     isLocal: false,
     supportsStreaming: false,
     availability: .available
@@ -44,6 +44,9 @@ actor GoogleVisionRecognitionService: TextRecognizing, CloudCredentialValidating
     try Task.checkCancellation()
     guard request.allowsCloudOCR else {
       throw RecognitionError.unavailable("Cloud OCR requires consent for this app profile.")
+    }
+    guard capabilities.supports(request.language) else {
+      throw RecognitionError.unavailable("Google Cloud Vision is unavailable for the selected language in WriteIt.")
     }
     guard !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
       throw RecognitionError.unavailable("Google Cloud Vision is not configured.")

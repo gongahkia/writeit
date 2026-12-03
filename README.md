@@ -12,7 +12,7 @@ WriteIt is currently distributed as a source-first beta for Apple Silicon. It is
 
 - Bottom-of-screen handwriting capture with mouse, tablet, and pressure input
 - Resizable Scratchpad with live on-device recognition, undo, and a stroke eraser
-- On-device Apple Vision OCR with runtime-discovered Latin-language support
+- On-device Apple Vision OCR with runtime-discovered languages and an optional second language per capture
 - English fallback when the selected local language is unavailable
 - Paste, Accessibility replacement, or clipboard-only delivery
 - Editable review, retry, cancellation, undo, and no-ink feedback
@@ -31,7 +31,7 @@ Structured diagnostic events contain fixed lifecycle codes only, stay local, and
 
 Anonymous metrics are off by default. When enabled, fixed lifecycle codes are queued locally and are not sent by this build. Optional AI cleanup is also off by default; when enabled, it sends recognized text to the endpoint and model selected by the user. Optional AI diagram fallback is separately off by default; when enabled with current consent, it can send the rendered capture image and recognized text to that endpoint only after local diagram translation does not qualify. API keys stay in Keychain.
 
-Cloud OCR and custom providers are catalogued as future, explicit-consent capabilities. They are not implemented in this build.
+Configured Google Cloud Vision and Azure AI Vision providers can read ink with explicit consent. Scratchpad live recognition and PDF comment transcription use Apple Vision on-device.
 
 ---
 
@@ -51,6 +51,8 @@ Cloud OCR and custom providers are catalogued as future, explicit-consent capabi
 6. Retry, review, or use the copied result if direct delivery is unavailable.
 
 Use the menu bar pencil to start or cancel a capture, copy your last saved transcript, switch the default recognizer or language, or open Scratchpad, PDF Review, History, and Settings. **Copy Last Transcript** is available when History is enabled and contains a transcript. **Check for Updates** opens the repository releases page.
+
+To write in two languages, choose a primary and **Second language (on-device)** in the menu bar’s **Language** menu or in Capture settings. Apple Vision uses the pair for Quick Record, Scratchpad, and PDF handwriting. The picker exposes the languages the installed Vision revision reports, including additional scripts when available. Try English with French or Chinese. Vision pairs Chinese with English or the other Chinese script and gives Chinese priority when paired with English.
 
 ### Try the Scratchpad
 

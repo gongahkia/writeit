@@ -17,7 +17,7 @@ enum CloudOCRProvider: String, CaseIterable, Codable, Sendable, Identifiable {
     RecognitionBackendCapabilities(
       identifier: rawValue,
       displayName: displayName,
-      supportedLanguages: Set(RecognitionLanguage.allCases),
+      supportedLanguages: RecognitionLanguage.sharedOCRLanguages,
       isLocal: false,
       supportsStreaming: false,
       availability: .available

@@ -548,7 +548,9 @@ private struct PDFCommentEditor: View {
         if review.isTranscribing { ProgressView().controlSize(.small) }
         Button("Transcribe", systemImage: "text.viewfinder") {
           Task {
-            await review.transcribe(language: preferences.recognitionLanguage, style: preferences.inkStyle)
+            await review.transcribe(
+              language: preferences.recognitionLanguage,
+              secondaryLanguage: preferences.secondaryRecognitionLanguage, style: preferences.inkStyle)
           }
         }
         .disabled(draft.ink.isEmpty || review.isTranscribing)

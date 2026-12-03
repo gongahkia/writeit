@@ -21,7 +21,7 @@ actor AzureVisionRecognitionService: TextRecognizing, CloudCredentialValidating 
   nonisolated let capabilities = RecognitionBackendCapabilities(
     identifier: "azure-ai-vision-read",
     displayName: "Azure AI Vision Read",
-    supportedLanguages: Set(RecognitionLanguage.allCases),
+    supportedLanguages: RecognitionLanguage.sharedOCRLanguages,
     isLocal: false,
     supportsStreaming: false,
     availability: .available
@@ -133,6 +133,9 @@ actor AzureVisionRecognitionService: TextRecognizing, CloudCredentialValidating 
   }
 
   private func requestURL(for language: RecognitionLanguage) throws -> URL {
+    guard let languageCode = Self.azureLanguage(for: language) else {
+      throw RecognitionError.unavailable("Azure AI Vision is unavailable for the selected language in WriteIt.")
+    }
     let route = endpoint.appendingPathComponent("computervision")
       .appendingPathComponent("imageanalysis:analyze")
     guard var components = URLComponents(url: route, resolvingAgainstBaseURL: false) else {
@@ -141,7 +144,7 @@ actor AzureVisionRecognitionService: TextRecognizing, CloudCredentialValidating 
     components.queryItems = [
       URLQueryItem(name: "api-version", value: "2024-02-01"),
       URLQueryItem(name: "features", value: "read"),
-      URLQueryItem(name: "language", value: Self.azureLanguage(for: language)),
+      URLQueryItem(name: "language", value: languageCode),
     ]
     guard let url = components.url else {
       throw RecognitionError.unavailable("Azure AI Vision is not configured.")
@@ -156,7 +159,7 @@ actor AzureVisionRecognitionService: TextRecognizing, CloudCredentialValidating 
     return host == "api.cognitive.microsoft.com" || host.hasSuffix(".cognitiveservices.azure.com")
   }
 
-  private static func azureLanguage(for language: RecognitionLanguage) -> String {
+  private static func azureLanguage(for language: RecognitionLanguage) -> String? {
     switch language {
     case .english: "en"
     case .french: "fr"
@@ -164,6 +167,7 @@ actor AzureVisionRecognitionService: TextRecognizing, CloudCredentialValidating 
     case .spanish: "es"
     case .italian: "it"
     case .portuguese: "pt"
+    default: nil
     }
   }
 
