@@ -46,6 +46,12 @@ struct WriteItApp: App {
     }
     .defaultSize(width: 1000, height: 680)
 
+    Window("Scratchpad", id: ScratchpadView.windowID) {
+      ScratchpadView(model: appDelegate.runtime.scratchpad, preferences: appDelegate.runtime.preferences)
+        .frame(minWidth: 620, minHeight: 360)
+    }
+    .defaultSize(width: 960, height: 600)
+
     Window("PDF Review", id: PDFReviewView.windowID) {
       PDFReviewView(review: appDelegate.runtime.pdfReview, preferences: appDelegate.runtime.preferences)
         .frame(minWidth: 720, minHeight: 500)

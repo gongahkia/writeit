@@ -15,6 +15,7 @@ final class CaptureSession: ObservableObject {
   private(set) var recognitionMetadata: RecognitionCaptureMetadata?
 
   var target: TargetReference?
+  var onStrokeStarted: (() -> Void)?
   var onStrokeFinished: (() -> Void)?
   var onFirstStrokeAccepted: ((Duration) -> Void)?
   private let clock = ContinuousClock()
@@ -62,6 +63,7 @@ final class CaptureSession: ObservableObject {
 
   func beginStroke(at point: InkPoint) {
     guard phase == .drawing else { return }
+    onStrokeStarted?()
     recordFirstStrokeLatency()
     strokes.append(InkStroke(points: [point]))
   }

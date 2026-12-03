@@ -454,7 +454,7 @@ private extension InkExportFormat {
   }
 }
 
-private extension DiagramExportFormat {
+extension DiagramExportFormat {
   var contentType: UTType {
     switch self {
     case .ascii: .plainText
@@ -474,7 +474,7 @@ private extension AIDiagramOutputFormat {
   }
 }
 
-private extension UMLDiagramExportFormat {
+extension UMLDiagramExportFormat {
   var contentType: UTType {
     switch self {
     case .plantUML: UTType(filenameExtension: "puml") ?? .plainText

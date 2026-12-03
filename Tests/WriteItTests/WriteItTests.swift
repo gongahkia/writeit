@@ -5568,6 +5568,78 @@ private struct TestCloudOCRProviderTester: CloudOCRProviderTesting {
 }
 
 @MainActor
+struct ScratchpadTests {
+  @Test("live scratchpad processes edits locally without delivery")
+  func recognizesAndEditsInk() async throws {
+    let dependencies = TestDependencies(trusted: false, recognition: RecordingRecognition())
+    dependencies.preferences.recognitionBackendID = "cloud-test"
+    dependencies.preferences.aiEnabled = true
+    dependencies.preferences.literalReplacementRules = LiteralReplacementRules(rules: [
+      try LiteralReplacementRule(find: "recognized", replacement: "one over two"),
+    ])
+    let capture = dependencies.makeCaptureCoordinator()
+    let scratchpad = ScratchpadModel(recognition: capture.recognitionPipeline)
+    func point(_ x: CGFloat, _ y: CGFloat) -> InkPoint {
+      InkPoint(x: x, y: y, pressure: 0.5, timestamp: 0)
+    }
+    scratchpad.session.beginStroke(at: point(20, 30))
+    scratchpad.session.append(point: point(170, 30))
+    scratchpad.session.finishStroke()
+    #expect(scratchpad.isUpdating)
+    try await waitForPreview(scratchpad)
+
+    #expect(scratchpad.text == "one over two")
+    #expect(dependencies.recognitionRegistry.requestedIdentifiers == ["recording-test"])
+    #expect(dependencies.enhancer.requests.isEmpty)
+    #expect(dependencies.delivery.deliveryRequests == 0)
+    #expect(capture.session.phase == .idle)
+
+    let ink = scratchpad.session.strokes
+    scratchpad.fitCanvas(to: CGSize(width: 600, height: 450))
+    scratchpad.fitCanvas(to: CGSize(width: 360, height: 280))
+    #expect(scratchpad.session.strokes == ink)
+    scratchpad.erase([CGPoint(x: 90, y: 10), CGPoint(x: 90, y: 50)])
+    #expect(scratchpad.session.strokes.isEmpty)
+    #expect(scratchpad.text.isEmpty)
+    scratchpad.undo()
+    try await waitForPreview(scratchpad)
+    #expect(scratchpad.session.strokes == ink)
+    #expect(scratchpad.text == "one over two")
+  }
+
+  @Test("scratchpad detects diagrams without a transcript and clears their output")
+  func recognizesAnUnlabeledDiagram() async throws {
+    let dependencies = TestDependencies(trusted: false)
+    let scratchpad = ScratchpadModel(recognition: dependencies.makeCaptureCoordinator().recognitionPipeline)
+    func stroke(_ positions: [(CGFloat, CGFloat)]) -> InkStroke {
+      InkStroke(points: positions.map { x, y in InkPoint(x: x, y: y, pressure: 0.5, timestamp: 0) })
+    }
+    scratchpad.session.strokes = [
+      stroke([(20, 20), (120, 20), (120, 70), (20, 70), (20, 20)]),
+      stroke([(220, 20), (320, 20), (320, 70), (220, 70), (220, 20)]),
+      stroke([(120, 45), (170, 45), (220, 45)]),
+    ]
+    scratchpad.refresh(immediately: true)
+    try await waitForPreview(scratchpad)
+
+    let flowchart = try #require(scratchpad.diagrams?.flowchart)
+    #expect(FlowchartDiagramExportCodec.ascii(flowchart) == "[Step 1] --> [Step 2]")
+    #expect(scratchpad.text.isEmpty)
+    scratchpad.clear()
+    #expect(scratchpad.diagrams == nil)
+    #expect(!scratchpad.isUpdating)
+  }
+
+  private func waitForPreview(_ scratchpad: ScratchpadModel) async throws {
+    for _ in 0..<300 {
+      if !scratchpad.isUpdating { return }
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    Issue.record("Scratchpad recognition did not complete")
+  }
+}
+
+@MainActor
 private final class TestDependencies {
   let defaults = makeDefaults()
   let shortcutMonitor = TestShortcutMonitor()

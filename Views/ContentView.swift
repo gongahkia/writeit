@@ -126,6 +126,9 @@ private struct CaptureDashboard: View {
         .disabled(readiness.canStartCapture == false)
         Text(preferences.shortcut.displayName).font(.title3.monospaced()).foregroundStyle(
           .secondary)
+        Button("Open Scratchpad", systemImage: "note.text") {
+          openWindow(id: ScratchpadView.windowID)
+        }
         Button("Open PDF Review", systemImage: "doc.text") {
           openWindow(id: PDFReviewView.windowID)
         }
@@ -235,6 +238,10 @@ struct MenuBarContent: View {
     }
 
     captureActions
+    Button("Open Scratchpad") {
+      NSApp.activate(ignoringOtherApps: true)
+      openWindow(id: ScratchpadView.windowID)
+    }
     Button("Copy Last Transcript") {
       if let transcript { _ = SystemAccessibilityDeliveryOperations().copy(transcript) }
     }

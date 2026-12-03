@@ -19,6 +19,7 @@ final class AppRuntime {
   let recognition: RecognitionService
   let pdfReview: PDFReviewModel
   let capture: CaptureCoordinator
+  let scratchpad: ScratchpadModel
 
   init(defaults: UserDefaults = .standard) {
     let runtimeDefaults = UITestConfiguration.defaults(fallback: defaults)
@@ -85,6 +86,7 @@ final class AppRuntime {
       foregroundApplicationResolver: foregroundApplicationResolver,
       profileOverrideResolver: profileOverrideResolver
     )
+    scratchpad = ScratchpadModel(recognition: capture.recognitionPipeline)
   }
 
   func start() {

@@ -4,6 +4,9 @@ import SwiftUI
 struct InkCanvas: View {
   @ObservedObject var session: CaptureSession
   var style: InkStyle
+  var inkColor: Color = .white
+  var resizesInk = true
+  var erase: (([CGPoint]) -> Void)?
 
   var body: some View {
     GeometryReader { proxy in
@@ -16,7 +19,7 @@ struct InkCanvas: View {
               path.addLine(to: CGPoint(x: point.x, y: point.y))
               context.stroke(
                 path,
-                with: .color(.white),
+                with: .color(inkColor),
                 style: StrokeStyle(
                   lineWidth: style.lineWidth(for: (previous.pressure + point.pressure) / 2),
                   lineCap: .round,
@@ -26,9 +29,11 @@ struct InkCanvas: View {
             }
           }
         }
-        InkInputView(session: session, style: style)
+        InkInputView(session: session, style: style, erase: erase)
       }
-      .task(id: proxy.size) { session.resizeCanvas(to: proxy.size) }
+      .task(id: proxy.size) {
+        if resizesInk { session.resizeCanvas(to: proxy.size) }
+      }
     }
   }
 }
@@ -36,26 +41,33 @@ struct InkCanvas: View {
 private struct InkInputView: NSViewRepresentable {
   @ObservedObject var session: CaptureSession
   var style: InkStyle
+  var erase: (([CGPoint]) -> Void)?
 
   func makeNSView(context: Context) -> InkInputNSView {
-    InkInputNSView(session: session, style: style)
+    InkInputNSView(session: session, style: style, erase: erase)
   }
 
   func updateNSView(_ nsView: InkInputNSView, context: Context) {
     nsView.session = session
     nsView.style = style
+    nsView.erase = erase
   }
 }
 
 private final class InkInputNSView: NSView {
   weak var session: CaptureSession?
   var style: InkStyle
+  var erase: (([CGPoint]) -> Void)?
+  private var activeEraser: (([CGPoint]) -> Void)?
+  private var eraserPoints: [CGPoint] = []
+  private var isTrackingStroke = false
   private var activeInputSource: InkInputSource = .mouse
   override var isFlipped: Bool { true }
 
-  init(session: CaptureSession, style: InkStyle) {
+  init(session: CaptureSession, style: InkStyle, erase: (([CGPoint]) -> Void)?) {
     self.session = session
     self.style = style
+    self.erase = erase
     super.init(frame: .zero)
   }
 
@@ -65,23 +77,47 @@ private final class InkInputNSView: NSView {
 
   override func mouseDown(with event: NSEvent) {
     window?.makeFirstResponder(self)
+    isTrackingStroke = true
+    activeEraser = erase
     activeInputSource = InkInputNormalizer.source(for: event.pointingDeviceType)
-    session?.beginStroke(at: point(from: event, source: activeInputSource))
+    if activeEraser != nil {
+      eraserPoints = [convert(event.locationInWindow, from: nil)]
+    } else {
+      session?.beginStroke(at: point(from: event, source: activeInputSource))
+    }
   }
 
   override func mouseDragged(with event: NSEvent) {
-    session?.append(point: point(from: event, source: activeInputSource), style: style)
+    track(event)
   }
 
   override func mouseUp(with event: NSEvent) {
-    session?.append(point: point(from: event, source: activeInputSource), style: style)
-    session?.finishStroke()
+    guard isTrackingStroke else { return }
+    track(event)
+    isTrackingStroke = false
+    if let activeEraser {
+      activeEraser(eraserPoints)
+      self.activeEraser = nil
+      eraserPoints = []
+    } else {
+      session?.finishStroke()
+    }
   }
 
   override func tabletPoint(with event: NSEvent) {
     guard event.type == .tabletPoint else { return }
     activeInputSource = .stylus
-    session?.append(point: point(from: event, source: .stylus), style: style)
+    track(event)
+  }
+
+  private func track(_ event: NSEvent) {
+    guard isTrackingStroke else { return }
+    if activeEraser != nil {
+      let location = convert(event.locationInWindow, from: nil)
+      if eraserPoints.last != location { eraserPoints.append(location) }
+    } else {
+      session?.append(point: point(from: event, source: activeInputSource), style: style)
+    }
   }
 
   private func point(from event: NSEvent, source: InkInputSource) -> InkPoint {

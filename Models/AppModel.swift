@@ -15,10 +15,8 @@ final class CaptureCoordinator: ObservableObject {
 
   private let shortcutMonitor: any GlobalShortcutMonitoring
   private let delivery: any AccessibilityDelivering
-  private let recognitionRegistry: any RecognitionBackendSelecting
-  private let regexReplacer: any RegexReplacementApplying
+  let recognitionPipeline: CaptureRecognitionPipeline
   private let enhancer: any TextEnhancing
-  private let diagramTranslator: any DiagramTranslating
   private let overlay: any CaptureOverlayPresenting
   private let loginItem: any LoginItemManaging
   private let foregroundApplicationResolver: any ForegroundApplicationBundleIdentifierResolving
@@ -58,10 +56,14 @@ final class CaptureCoordinator: ObservableObject {
     self.session = session
     self.shortcutMonitor = shortcutMonitor
     self.delivery = delivery
-    self.recognitionRegistry = recognitionRegistry
-    self.regexReplacer = regexReplacer
+    recognitionPipeline = CaptureRecognitionPipeline(
+      preferences: preferences,
+      recognitionRegistry: recognitionRegistry,
+      regexReplacer: regexReplacer,
+      enhancer: enhancer,
+      diagramTranslator: diagramTranslator,
+      profileOverrideResolver: profileOverrideResolver)
     self.enhancer = enhancer
-    self.diagramTranslator = diagramTranslator
     self.overlay = overlay
     self.loginItem = loginItem
     self.historyRetentionScheduler = historyRetentionScheduler
@@ -251,170 +253,58 @@ final class CaptureCoordinator: ObservableObject {
     let recognitionStartedAt = Date.now
     self.recognitionStartedAt = recognitionStartedAt
     session.clearRecognitionMetadata()
-    let strokes = session.strokes
     let target = session.target
-    let recognitionRequest = RecognitionRequest(
-      imageData: imageData,
-      language: profileOverrideResolver.value(
-        for: session.foregroundBundleIdentifier,
-        override: \.recognitionLanguage,
-        global: preferences.recognitionLanguage
-      ),
-      allowsCloudOCR: profileOverrideResolver.allowsCloudOCR(
-        for: session.foregroundBundleIdentifier
-      ),
-      customWords: profileOverrideResolver.value(
-        for: session.foregroundBundleIdentifier,
-        override: \.customWords,
-        global: preferences.customWords
-      )
-    )
-    let selectedBackendID = profileOverrideResolver.value(
-      for: session.foregroundBundleIdentifier,
-      override: \.recognitionBackendID,
-      global: preferences.recognitionBackendID
-    )
-    let literalReplacementRules = preferences.literalReplacementRules
-    let regexReplacementRules = preferences.regexReplacementRules
     let mathematicalNotationFormat = preferences.mathematicalNotationFormat
-    let aiDiagramFallbackEnabled = preferences.aiDiagramFallbackEnabled
-      && profileOverrideResolver.allowsAIDiagramTranslation(
-        for: session.foregroundBundleIdentifier,
-        globalConsent: preferences.aiDiagramConsent
-      )
-    let aiDiagramImageData = aiDiagramFallbackEnabled
-      ? session.renderedPNGData(style: preferences.inkStyle)
-      : nil
-    let aiDiagramOutputFormat = preferences.aiDiagramOutputFormat
-    let selectedRecognizer: any TextRecognizing
+    let job: CaptureRecognitionPipeline.Job
     do {
-      selectedRecognizer = try recognitionRegistry.recognizer(for: selectedBackendID)
+      job = try recognitionPipeline.prepare(session, imageData: imageData, purpose: .quickRecord)
     } catch {
       completeRecognitionFailure(error)
       return
     }
-    let enhancementRequest = TextEnhancementRequest(
-      text: "",
-      enabled: profileOverrideResolver.value(
-        for: session.foregroundBundleIdentifier,
-        override: \.aiCleanupEnabled,
-        global: preferences.aiEnabled
-      ) && profileOverrideResolver.allowsAICleanup(for: session.foregroundBundleIdentifier),
-      baseURL: preferences.aiBaseURL,
-      model: preferences.aiModel
-    )
     AppLog.recognition.info(
-      "recognition_started language=\(recognitionRequest.language.rawValue, privacy: .public)"
+      "recognition_started language=\(job.request.language.rawValue, privacy: .public)"
     )
     let taskID = UUID()
     captureTaskID = taskID
-    captureTask = Task { [weak self, selectedRecognizer, regexReplacer, enhancer, diagramTranslator] in
+    captureTask = Task { [weak self] in
       defer { self?.completeCaptureTask(id: taskID) }
       guard let self, self.ownsCaptureTask(taskID) else { return }
       do {
-        let candidate = try await selectedRecognizer.recognize(recognitionRequest)
-        try Task.checkCancellation()
-        guard self.ownsCaptureTask(taskID) else { return }
-        guard !candidate.text.isEmpty else { throw RecognitionError.noText }
-        let literalReplacedText = literalReplacementRules.applying(to: candidate.text)
-        let replacedText = try await regexReplacer.apply(regexReplacementRules, to: literalReplacedText)
-        guard replacedText.isEmpty == false else { throw RecognitionError.noText }
-        let metadata = RecognitionCaptureMetadata(
-          source: candidate.backendID,
-          model: candidate.backendID,
-          language: candidate.languageResolution.resolved,
-          confidence: candidate.confidence,
-          duration: max(0, Date.now.timeIntervalSince(recognitionStartedAt))
-        )
+        let transcript = try await self.recognitionPipeline.transcribe(job, startedAt: recognitionStartedAt)
+        guard self.ownsCaptureTask(taskID), self.session.phase == .recognizing,
+          let metadata = transcript.metadata
+        else { return }
         self.session.recordRecognitionMetadata(metadata)
         AppLog.recognition.info(
-          "recognition_completed backend=\(candidate.backendID, privacy: .public)"
+          "recognition_completed backend=\(metadata.source, privacy: .public)"
         )
-        let result: String
-        var notices: [String] = []
-        if candidate.languageResolution.usedFallback {
-          notices.append(
-            "Used English because \(candidate.languageResolution.requested.displayName) is unavailable.")
-        }
-        do {
-          result = try await enhancer.clean(
-            TextEnhancementRequest(
-              text: replacedText,
-              enabled: enhancementRequest.enabled,
-              baseURL: enhancementRequest.baseURL,
-              model: enhancementRequest.model
-            ))
-        } catch is CancellationError {
-          return
-        } catch {
-          guard self.ownsCaptureTask(taskID) else { return }
-          result = replacedText
-          if error is KeychainError {
-            let presentation = AppErrorPresentation.security(error)
-            self.error = presentation
-            notices.append(presentation.message)
-          } else {
-            notices.append("AI cleanup failed; used recognized text unchanged.")
-          }
-        }
-        try Task.checkCancellation()
-        guard self.ownsCaptureTask(taskID), self.session.phase == .recognizing else { return }
-        let formattedResult = MathematicalNotationFormatter.format(result, as: mathematicalNotationFormat)
+        if let error = transcript.error { self.error = error }
+        let formattedResult = MathematicalNotationFormatter.format(transcript.text, as: mathematicalNotationFormat)
         self.recognitionStartedAt = nil
         self.session.recognizedText = formattedResult
-        let umlDiagram = UMLDiagramAnalyzer.analyze(
-          strokes: strokes,
-          canvasSize: self.session.canvasSize,
-          recognizedText: formattedResult
-        )
-        let diagram = umlDiagram == nil ? FlowchartDiagramAnalyzer.analyze(
-          strokes: strokes,
-          canvasSize: self.session.canvasSize,
-          recognizedText: formattedResult
-        ) : nil
-        let aiDiagramTranslation: AIDiagramTranslation?
-        if umlDiagram == nil, diagram == nil, aiDiagramFallbackEnabled, let aiDiagramImageData {
-          do {
-            aiDiagramTranslation = try await diagramTranslator.translate(
-              AIDiagramTranslationRequest(
-                imageData: aiDiagramImageData,
-                recognizedText: formattedResult,
-                preferredFormat: aiDiagramOutputFormat,
-                enabled: true,
-                baseURL: enhancementRequest.baseURL,
-                model: enhancementRequest.model
-              ))
-          } catch is CancellationError {
-            return
-          } catch {
-            notices.append("AI diagram translation failed; used recognized text unchanged.")
-            aiDiagramTranslation = nil
-          }
-        } else {
-          aiDiagramTranslation = nil
-        }
-        try Task.checkCancellation()
+        let diagrams = try await self.recognitionPipeline.diagrams(job, text: formattedResult)
         guard self.ownsCaptureTask(taskID), self.session.phase == .recognizing else { return }
-        self.session.setFlowchartDiagram(diagram)
-        self.session.setUMLDiagram(umlDiagram)
-        self.session.setAIDiagramTranslation(aiDiagramTranslation)
-        if self.preferences.resultMode == .review || umlDiagram != nil || diagram != nil || aiDiagramTranslation != nil {
+        self.session.setFlowchartDiagram(diagrams.flowchart)
+        self.session.setUMLDiagram(diagrams.uml)
+        self.session.setAIDiagramTranslation(diagrams.translation)
+        if self.preferences.resultMode == .review || !diagrams.isEmpty {
           guard self.session.transition(to: .reviewing) else { return }
-          self.statusMessage = switch (umlDiagram, diagram, aiDiagramTranslation) {
+          self.statusMessage = switch (diagrams.uml, diagrams.flowchart, diagrams.translation) {
           case (.some, _, _): "UML diagram detected; review an export or insert text"
           case (_, .some, _): "Flowchart detected; review an export or insert text"
           case (_, _, .some): "AI diagram translated; review an export or insert text"
           case (.none, .none, .none): "Review before inserting"
           }
         } else {
-          let notice = notices.joined(separator: " ")
+          let notices = transcript.notices + [diagrams.notice].compactMap { $0 }
           self.finish(
             text: formattedResult,
-            source: candidate.backendID,
+            source: metadata.source,
             target: target,
-            strokes: strokes,
+            strokes: job.strokes,
             metadata: metadata,
-            notice: notice.isEmpty ? nil : notice
+            notice: notices.isEmpty ? nil : notices.joined(separator: " ")
           )
         }
       } catch is CancellationError {

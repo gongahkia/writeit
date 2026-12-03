@@ -11,6 +11,7 @@ WriteIt is currently distributed as a source-first beta for Apple Silicon. It is
 ## Features
 
 - Bottom-of-screen handwriting capture with mouse, tablet, and pressure input
+- Resizable Scratchpad with live on-device recognition, undo, and a stroke eraser
 - On-device Apple Vision OCR with runtime-discovered Latin-language support
 - English fallback when the selected local language is unavailable
 - Paste, Accessibility replacement, or clipboard-only delivery
@@ -49,7 +50,17 @@ Cloud OCR and custom providers are catalogued as future, explicit-consent capabi
 5. Press the shortcut, write, then press it again to recognize.
 6. Retry, review, or use the copied result if direct delivery is unavailable.
 
-Use the menu bar pencil to start or cancel a capture, copy your last saved transcript, switch the default recognizer or language, or open PDF Review, History, and Settings. **Copy Last Transcript** is available when History is enabled and contains a transcript. **Check for Updates** opens the repository releases page.
+Use the menu bar pencil to start or cancel a capture, copy your last saved transcript, switch the default recognizer or language, or open Scratchpad, PDF Review, History, and Settings. **Copy Last Transcript** is available when History is enabled and contains a transcript. **Check for Updates** opens the repository releases page.
+
+### Try the Scratchpad
+
+Choose **Open Scratchpad**, write or draw on the canvas, and pause briefly to see the live output. Erase a stroke by dragging over it, or use **Undo** to reverse a change. You can resize the window and drag the divider. Ink stays in memory for this app session. Use **Copy** or **Save** to keep the output.
+
+- **Text.** Write a short phrase, erase a word, and write a replacement. Compare the updated output in Plain text, Markdown, and Org. These formats save the same transcript as `.txt`, `.md`, or `.org`.
+- **Math.** Write `one over two plus x squared` and compare LaTeX with MathJax. Both format recognized math phrases. MathJax adds inline delimiters.
+- **Diagrams.** Draw two closed boxes and connect them with a stroke. Once a flowchart is detected, choose ASCII, Mermaid, SVG, or Excalidraw JSON from the format picker. Detected UML diagrams offer the formats supported for that diagram type.
+
+Scratchpad uses the same local recognition and diagram analysis as Quick Record. Live updates use an on-device backend and run local replacement rules. Copying or saving happens on demand.
 
 ## Development
 
