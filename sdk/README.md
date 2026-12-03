@@ -4,6 +4,44 @@ An agent can propose handwritten comments on a PDF with the standard-library Pyt
 
 For a layout pass, use the bundled [PDF Visual QA skill](skills/pdf-visual-qa/SKILL.md). Its macOS renderer creates page images locally, and its Python helper turns observed defects into proposed marks. The reviewed PDF and its render manifest stay paired by SHA-256.
 
+## Map PDF regions to editable source
+
+Have your PDF generator record the page and bounds of each region it renders from a known source location. For example, export `regions.json` with entries like this.
+
+```json
+[
+  {
+    "page": 2,
+    "boundsInPDFPoints": {"x": 48, "y": 420, "width": 360, "height": 92},
+    "source": {"path": "docs/brief.md", "sectionID": "rollback", "line": 17}
+  }
+]
+```
+
+Pages and source lines are one-based. Bounds use unrotated PDF points from the lower-left and must fit inside the page crop box. Use project-relative source paths and supply a `sectionID`, a `line`, or both. Multiple regions can name the same source location. Write spatial entries for figures too, so a mark can link even when the figure has no selectable text.
+
+```sh
+python3 sdk/source_map.py path/to/brief.pdf path/to/project regions.json
+```
+
+Run this with the PDF and source files from the same render. The helper fingerprints those files and writes `brief.writeit-map.json` beside the PDF. In WriteIt, open the PDF and choose its source project root when you use **Save to Project**. The JSON export carries a validated location in `targets[].source`. `targets[].sourceStatus` explains missing matches, overlaps, or stale fingerprints. The Markdown export includes the same source links. **Copy Feedback** uses the remembered project folder, or the PDF's directory before one is set.
+
+The macOS example renders a short brief with plain text under `##` headings, one section per page. It emits the layout geometry from the same renderer that writes the PDF.
+
+```sh
+cat > brief.md <<'EOF'
+## Overview
+Review this sentence.
+
+## Rollback
+Review this sentence.
+EOF
+swift sdk/examples/render_mapped_brief.swift brief.md brief.pdf > regions.json
+python3 sdk/source_map.py brief.pdf . regions.json
+```
+
+Mark the repeated sentence on each page to see it link to a different section of `brief.md`. To map another format, emit the same regions from its renderer and use the same helper.
+
 ## Create a handwritten note
 
 ```sh

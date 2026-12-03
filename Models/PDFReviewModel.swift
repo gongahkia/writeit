@@ -343,6 +343,7 @@ final class PDFReviewModel: ObservableObject {
   @Published private(set) var markHint: String?
   @Published private(set) var tool: PDFReviewTool = .circle
   @Published private(set) var sourceReference = ""
+  @Published private(set) var sourceMap = PDFReviewSourceMapState.missing
   @Published private(set) var projectFolder: URL?
   @Published private(set) var revision: String?
   @Published private(set) var canUndo = false
@@ -431,6 +432,7 @@ final class PDFReviewModel: ObservableObject {
     documentURL = url
     document = opened
     revision = fingerprint
+    sourceMap = PDFReviewSourceMapState.load(beside: url, revision: fingerprint, document: opened)
     generation = recovered?.generation
     selection = nil
     jump = nil
@@ -753,6 +755,11 @@ final class PDFReviewModel: ObservableObject {
     persist()
   }
 
+  func reloadSourceMap() {
+    guard let documentURL, let revision, let document else { return }
+    sourceMap = PDFReviewSourceMapState.load(beside: documentURL, revision: revision, document: document)
+  }
+
   var canStartTutor: Bool {
     hasSkillPassage && tutorSession == nil && reanchor == nil && !isTranscribing && !isRunningAssistant
       && (draft.map { $0.ink.isEmpty && $0.text.isEmpty } ?? true)
@@ -1063,6 +1070,7 @@ final class PDFReviewModel: ObservableObject {
     document = nil
     documentURL = nil
     revision = nil
+    sourceMap = .missing
     selection = nil
     reanchor = nil
     jump = nil
@@ -1168,11 +1176,16 @@ final class PDFReviewModel: ObservableObject {
   }
 
   func feedbackText() -> String? {
-    guard let documentURL, let revision, !comments.isEmpty else { return nil }
-    var lines = ["# PDF review", "", "Document: \(documentURL.lastPathComponent)", "PDF SHA-256: \(revision)"]
-    let reference = sourceReference.trimmingCharacters(in: .whitespacesAndNewlines)
-    if !reference.isEmpty { lines.append("Source: \(reference)") }
-    for (index, comment) in comments.enumerated() {
+    guard let feedback = makeFeedback(relativeTo: projectFolder) else { return nil }
+    return feedbackText(for: feedback)
+  }
+
+  private func feedbackText(for feedback: PDFReviewExchange.Feedback) -> String {
+    let revision = feedback.pdfSHA256
+    var lines = ["# PDF review", "", "Document: \(feedback.document)", "PDF SHA-256: \(revision)"]
+    if let reference = feedback.sourceReference { lines.append("Source: \(reference)") }
+    for (index, pair) in zip(comments, feedback.comments).enumerated() {
+      let (comment, exported) = pair
       lines.append(contentsOf: ["", "## \(index + 1). Feedback", "", "Annotation ID: \(comment.id.uuidString)"])
       if comment.isAgentAuthored { lines.append("Author: Agent") }
       if let original = comment.originalRevision {
@@ -1186,10 +1199,15 @@ final class PDFReviewModel: ObservableObject {
         lines.append("Previous verification needs recheck.")
       }
       if let note = comment.agentReply?.note, !note.isEmpty { lines.append("Agent note: \(note)") }
-      for anchor in comment.passage.anchors {
+      for (anchor, target) in zip(comment.passage.anchors, exported.targets) {
         let label = anchor.revision == revision ? "Page \(anchor.page)"
           : "Unresolved target, page \(anchor.page) of PDF SHA-256 \(anchor.revision)"
         lines.append(contentsOf: ["", "### \(label)", ""])
+        if let source = target.source {
+          lines.append("Editable source: \(source.label)")
+        } else if let status = target.sourceStatus {
+          lines.append("Source link needs review: \(status.title)")
+        }
         if let region = anchor.region { lines.append("Marked region: \(region.location) (\(region.extent))") }
         if anchor.method == .nearbyText { lines.append("Target linked from nearby handwriting.") }
         for arrow in anchor.arrows ?? [] {
@@ -1205,9 +1223,16 @@ final class PDFReviewModel: ObservableObject {
   }
 
   func exportFeedback(to directory: URL) throws -> URL {
-    guard let markdown = feedbackText(), let documentURL, let revision else { throw PDFReviewExchangeError.noFeedback }
+    guard let feedback = makeFeedback(relativeTo: directory) else { throw PDFReviewExchangeError.noFeedback }
+    return try PDFReviewExchange.export(markdown: feedbackText(for: feedback), feedback: feedback, to: directory)
+  }
+
+  private func makeFeedback(relativeTo directory: URL?) -> PDFReviewExchange.Feedback? {
+    guard let documentURL, let revision, !comments.isEmpty else { return nil }
+    reloadSourceMap()
+    var resolver = PDFReviewSourceResolver(state: sourceMap, project: directory ?? documentURL.deletingLastPathComponent())
     let reference = sourceReference.trimmingCharacters(in: .whitespacesAndNewlines)
-    let feedback = PDFReviewExchange.Feedback(
+    return PDFReviewExchange.Feedback(
       document: documentURL.lastPathComponent, pdfSHA256: revision, sourceReference: reference.isEmpty ? nil : reference,
       comments: comments.map { comment in
         PDFReviewExchange.Comment(annotationID: comment.id, instruction: comment.text,
@@ -1216,15 +1241,15 @@ final class PDFReviewModel: ObservableObject {
           agentNote: comment.agentReply?.note,
           targets: comment.passage.anchors.map { anchor in
             let rects = anchor.region.map { [$0.bounds] } ?? anchor.rectangles
+            let (status, source) = resolver.resolve(anchor)
             return PDFReviewExchange.Target(pdfSHA256: anchor.revision, page: anchor.page,
               resolved: anchor.revision == revision, quote: anchor.quote, region: anchor.region?.extent,
               method: anchor.method,
               arrowTipsInPDFPoints: anchor.arrows?.map { PDFReviewAgentInkPoint(x: $0.tip.x, y: $0.tip.y) },
               boundsInPDFPoints: rects.filter { !$0.isNull && !$0.isInfinite && !$0.isEmpty }
-                .map(PDFReviewExchange.Bounds.init))
+                .map(PDFReviewExchange.Bounds.init), sourceStatus: status, source: source)
           })
       })
-    return try PDFReviewExchange.export(markdown: markdown, feedback: feedback, to: directory)
   }
 
   @discardableResult

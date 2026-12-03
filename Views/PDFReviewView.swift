@@ -162,6 +162,12 @@ struct PDFReviewView: View {
                 get: { review.sourceReference }, set: { review.updateSourceReference($0) }
               ))
                 .textFieldStyle(.roundedBorder)
+              HStack {
+                Text(review.sourceMap.title).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("Reload Source Map", systemImage: "arrow.clockwise", action: review.reloadSourceMap)
+                  .labelStyle(.iconOnly).help("Reload the source map beside this PDF")
+              }
             }
           }
           .frame(maxWidth: .infinity, alignment: .leading)

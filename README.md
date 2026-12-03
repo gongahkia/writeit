@@ -87,6 +87,8 @@ Click a feedback item or its page links to jump to its marks. With the earlier r
 
 **Share Feedback → Save to Project** creates a folder with `feedback.md` and `feedback.json` and remembers your project folder for the review. If the agent returns a revised PDF with `response.json` beside it, choose **Open Revision & Reply…** and select the PDF. WriteIt checks the reply against the PDF fingerprint and opens both together. You can also open a revision and import a reply separately. **Copy Feedback** is available from the share menu.
 
+A generator can place a source map such as `brief.writeit-map.json` beside `brief.pdf`. Select the source project root when you save feedback. WriteIt links each target to a source file and section or line when the geometry matches unambiguously and both file fingerprints match. Other targets retain their PDF quote and coordinates, with the reason the source link needs review. [Source map SDK and Markdown example](sdk/README.md#map-pdf-regions-to-editable-source)
+
 The sidebar brings agent suggestions, unresolved anchors, and feedback that needs a check to the top. Select a comment to emphasize its mark on the PDF, or use **Search comments** to find words in your saved transcriptions. **Mark Verified** applies to the open PDF revision. When you carry feedback forward, the sidebar identifies verification from an earlier revision.
 
 An agent can use the [agent handwriting SDK](sdk/README.md) to propose a note with text and optional pen strokes. Open the same PDF, choose **Import → Agent Marks…**, then accept, edit and accept, or dismiss each suggestion. Exported feedback includes the text and agent attribution for accepted notes.

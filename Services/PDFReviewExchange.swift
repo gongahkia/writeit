@@ -54,6 +54,7 @@ enum PDFReviewExchangeError: LocalizedError, Equatable {
   case noFeedback, invalidReport, wrongRevision, unknownAnnotation
   case unreadablePDF, lockedPDF, emptyPDF, missingReply, unsavedReview
   case invalidProposals, wrongProposalRevision, invalidProposal(UUID)
+  case invalidSourceMap
 
   var errorDescription: String? {
     switch self {
@@ -69,6 +70,7 @@ enum PDFReviewExchangeError: LocalizedError, Equatable {
     case .invalidProposals: "Choose a version 1 WriteIt agent marks file with 1–100 unique annotations."
     case .wrongProposalRevision: "Open the exact PDF revision that these agent marks belong to."
     case .invalidProposal(let id): "Agent mark \(id) needs text and valid coordinates on a page of this PDF."
+    case .invalidSourceMap: "The source map could not be read."
     }
   }
 }
@@ -103,6 +105,8 @@ struct PDFReviewExchange {
     let method: PDFReviewTargetMethod?
     let arrowTipsInPDFPoints: [PDFReviewAgentInkPoint]?
     let boundsInPDFPoints: [Bounds]
+    let sourceStatus: PDFReviewSourceStatus?
+    let source: PDFReviewSourceMap.Location?
   }
 
   struct Bounds: Codable {
@@ -139,6 +143,8 @@ struct PDFReviewExchange {
 
       Target pages are one-based. `boundsInPDFPoints` and `arrowTipsInPDFPoints` use PDF page space with its origin at the lower-left. Use the quoted text, linking method, and page fingerprint to confirm the target. An empty quote identifies a region by coordinates.
 
+      `source`, when present, identifies a file relative to the project folder containing this review bundle. Use its section ID or line and confirm its `sourceSHA256` before editing. If `sourceStatus` reports a problem, use the PDF quote and coordinates to locate the editable source or request clarification.
+
       Save a `response.json` using this structure. Include only items you worked on and copy their exact `annotationID` values from `feedback.json`.
 
       ```json
@@ -164,6 +170,10 @@ struct PDFReviewExchange {
 
   static func readReport(from url: URL) throws -> PDFReviewAgentReport {
     try readJSON(from: url, failure: .invalidReport)
+  }
+
+  static func readSourceMap(from url: URL) throws -> PDFReviewSourceMap {
+    try readJSON(from: url, failure: .invalidSourceMap)
   }
 
   static func readReplyBesidePDF(_ pdf: URL) throws -> PDFReviewAgentReport {

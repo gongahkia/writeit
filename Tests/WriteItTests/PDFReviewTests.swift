@@ -354,6 +354,97 @@ struct PDFReviewTests {
     #expect(target["ink"] == nil && items.first?["ink"] == nil)
   }
 
+  @Test("Source maps link repeated phrases and figures and refuse ambiguous or outdated source locations")
+  func exportsMappedSourceLinks() throws {
+    let project = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let builds = project.appendingPathComponent("build")
+    defer { try? FileManager.default.removeItem(at: project) }
+    try FileManager.default.createDirectory(at: builds, withIntermediateDirectories: true)
+    let brief = project.appendingPathComponent("brief.md")
+    try Data("## Overview\nThe shared phrase\n## Rollback\nThe shared phrase\n## Steps\nMove this section\n## Figure\n".utf8)
+      .write(to: brief)
+    let generated = try makePDF(pages: ["The shared phrase", "The shared phrase", "Move this section", ""])
+    let pdf = builds.appendingPathComponent("brief.pdf")
+    try FileManager.default.moveItem(at: generated, to: pdf)
+    let changed = try makePDF(pages: ["Move this section", "The shared phrase", "The shared phrase", ""])
+    let revised = builds.appendingPathComponent("revised.pdf")
+    try FileManager.default.moveItem(at: changed, to: revised)
+
+    func fingerprint(_ file: URL) throws -> String {
+      SHA256.hash(data: try Data(contentsOf: file)).map { String(format: "%02x", $0) }.joined()
+    }
+    func sidecar(_ url: URL) -> URL { url.deletingPathExtension().appendingPathExtension("writeit-map.json") }
+    func writeMap(_ url: URL, entries: [(page: Int, name: String, line: Int)], path: String = "brief.md") throws {
+      let checksum = try fingerprint(brief)
+      let regions = entries.map { item in
+        ["page": item.page, "boundsInPDFPoints": ["x": 20, "y": 100, "width": 280, "height": 170],
+         "source": ["path": path, "sectionID": item.name, "line": item.line, "sourceSHA256": checksum]] as [String: Any]
+      }
+      let map: [String: Any] = ["version": 1, "pdfSHA256": try fingerprint(url), "regions": regions]
+      try JSONSerialization.data(withJSONObject: map).write(to: sidecar(url))
+    }
+
+    let original = [(1, "overview", 1), (2, "rollback", 3), (3, "steps", 5), (4, "figure", 7)]
+    try writeMap(pdf, entries: original)
+    let review = makeReview()
+    review.open(pdf)
+    let document = try #require(review.document)
+    for index in 0..<3 {
+      let page = try #require(document.page(at: index))
+      review.chooseTool(.select)
+      review.select(page.selection(for: page.bounds(for: .cropBox)), in: document)
+      review.startComment()
+      review.updateCommentText("Update this passage.")
+      review.saveComment()
+    }
+    review.chooseTool(.arrow)
+    let figure = try #require(document.page(at: 3))
+    review.addStroke(stroke([CGPoint(x: 25, y: 190), CGPoint(x: 155, y: 170)]), to: figure, tool: .arrow, draftID: nil)
+    review.updateCommentText("Enlarge this figure.")
+    review.saveComment()
+
+    func export() throws -> (targets: [[String: Any]], markdown: String) {
+      let bundle = try review.exportFeedback(to: project)
+      let data = try Data(contentsOf: bundle.appendingPathComponent("feedback.json"))
+      let json = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+      let items = try #require(json["comments"] as? [[String: Any]])
+      let targets = items.flatMap { $0["targets"] as? [[String: Any]] ?? [] }
+      try #require(targets.count == 4)
+      return (targets, try String(contentsOf: bundle.appendingPathComponent("feedback.md"), encoding: .utf8))
+    }
+
+    let first = try export()
+    #expect(first.targets.compactMap { ($0["source"] as? [String: Any])?["sectionID"] as? String }
+      == ["overview", "rollback", "steps", "figure"])
+    #expect(first.targets.last?["quote"] as? String == "")
+    #expect(first.markdown.contains("Editable source: brief.md:7 [figure]"))
+    #expect(first.targets[0]["quote"] as? String == first.targets[1]["quote"] as? String)
+
+    try writeMap(pdf, entries: original + [(4, "second-location", 5)])
+    let ambiguous = try export()
+    #expect(ambiguous.targets.last?["sourceStatus"] as? String == "ambiguous")
+    #expect(ambiguous.targets.last?["source"] == nil)
+    try writeMap(pdf, entries: original, path: "../brief.md")
+    #expect(try export().targets[0]["sourceStatus"] as? String == "invalidMap")
+    try writeMap(pdf, entries: original)
+
+    try Data("## Steps\nMove this section\n## Overview\nThe shared phrase\n## Rollback\nThe shared phrase\n".utf8).write(to: brief)
+    let staleSource = try export()
+    #expect(staleSource.targets[0]["sourceStatus"] as? String == "staleSource")
+    #expect(staleSource.targets[0]["source"] == nil)
+    #expect(staleSource.targets[0]["quote"] as? String == "The shared phrase")
+
+    try FileManager.default.copyItem(at: sidecar(pdf), to: sidecar(revised))
+    review.open(revised, carryingFeedback: true)
+    #expect(try export().targets[2]["sourceStatus"] as? String == "staleMap")
+    try writeMap(revised, entries: [(1, "steps", 1), (2, "overview", 3), (3, "rollback", 5)])
+    let moved = try export()
+    #expect(moved.targets[2]["page"] as? Int == 1)
+    #expect((moved.targets[2]["source"] as? [String: Any])?["line"] as? Int == 1)
+    #expect(moved.markdown.contains("Editable source: brief.md:1 [steps]"))
+    #expect(moved.targets[0]["sourceStatus"] as? String == "outdatedTarget")
+  }
+
   @Test("Nearby handwriting links to a clear line and waits for an explicit mark when ambiguous", arguments: [false, true])
   func linksNearbyHandwriting(ambiguous: Bool) async throws {
     let pdf = try makePDF(pages: ["First passage\nSecond line"])
