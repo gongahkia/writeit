@@ -221,6 +221,7 @@ struct PrivacySettingsView: View {
   @ObservedObject var cloudProviders: CloudOCRProviderStore
   @State private var deleteHistory = false
   @State private var deletePDFReviews = false
+  @State private var deleteScratchpad = false
   @State private var deleteModels = false
   @State private var deleteDiagnostics = false
   @State private var deleteMetrics = false
@@ -276,6 +277,12 @@ struct PrivacySettingsView: View {
           VStack(alignment: .leading) {
             Text(LocalDataCategory.pdfReviews.title)
             Text(LocalDataCategory.pdfReviews.detail).font(.caption).foregroundStyle(.secondary)
+          }
+        }
+        Toggle(isOn: $deleteScratchpad) {
+          VStack(alignment: .leading) {
+            Text(LocalDataCategory.scratchpad.title)
+            Text(LocalDataCategory.scratchpad.detail).font(.caption).foregroundStyle(.secondary)
           }
         }
         Toggle(isOn: $deleteModels) {
@@ -341,6 +348,7 @@ struct PrivacySettingsView: View {
     var categories: Set<LocalDataCategory> = []
     if deleteHistory { categories.insert(.history) }
     if deletePDFReviews { categories.insert(.pdfReviews) }
+    if deleteScratchpad { categories.insert(.scratchpad) }
     if deleteModels { categories.insert(.models) }
     if deleteDiagnostics { categories.insert(.diagnostics) }
     if deleteMetrics { categories.insert(.metrics) }
@@ -359,6 +367,7 @@ struct PrivacySettingsView: View {
     switch category {
     case .history: deleteHistory = value
     case .pdfReviews: deletePDFReviews = value
+    case .scratchpad: deleteScratchpad = value
     case .models: deleteModels = value
     case .diagnostics: deleteDiagnostics = value
     case .metrics: deleteMetrics = value

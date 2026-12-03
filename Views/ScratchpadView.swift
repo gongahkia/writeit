@@ -12,12 +12,31 @@ struct ScratchpadView: View {
   @State private var exportMessage: String?
 
   var body: some View {
-    HSplitView {
-      ScratchpadCanvas(session: model.session, model: model, style: preferences.inkStyle, tool: tool)
-        .frame(minWidth: 300, idealWidth: 560, maxWidth: .infinity, maxHeight: .infinity)
-      outputPane
-        .frame(minWidth: 280, idealWidth: 330, maxHeight: .infinity)
+    VStack(spacing: 0) {
+      pageControls.disabled(!model.isNotebookReady)
+      if let message = model.storageMessage {
+        HStack {
+          Text(message).font(.callout)
+          Spacer()
+          Button(model.isNotebookReady ? "Retry Autosave" : "Retry Opening", action: model.retryStorage)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.quaternary)
+        .accessibilityIdentifier("scratchpad.storage")
+      }
+      Divider()
+      HSplitView {
+        ScratchpadCanvas(session: model.session, model: model, style: preferences.inkStyle, tool: tool)
+          .id(model.activePageID)
+          .allowsHitTesting(model.isNotebookReady)
+          .frame(minWidth: 300, idealWidth: 560, maxWidth: .infinity, maxHeight: .infinity)
+        outputPane
+          .frame(minWidth: 280, idealWidth: 330, maxHeight: .infinity)
+      }
     }
+    .onAppear(perform: model.openNotebook)
+    .onDisappear(perform: model.flush)
     .toolbar {
       Picker("Drawing tool", selection: $tool) {
         Label("Pen", systemImage: "pencil.tip").tag(ScratchpadTool.pen)
@@ -50,6 +69,7 @@ struct ScratchpadView: View {
     .onChange(of: model.isUpdating) { _, updating in
       if updating { exportMessage = nil }
     }
+    .onChange(of: model.activePageID) { _, _ in exportMessage = nil }
     .onChange(of: format) { _, _ in exportMessage = nil }
     .onChange(of: format.mathFormat != .plainText, initial: true) { _, enabled in
       model.setMathRecognition(enabled)
@@ -57,6 +77,39 @@ struct ScratchpadView: View {
     .onChange(of: preferences.recognitionLanguage) { _, _ in model.refresh() }
     .onChange(of: preferences.secondaryRecognitionLanguage) { _, _ in model.refresh() }
     .onChange(of: preferences.recognitionBackendID) { _, _ in model.refresh() }
+  }
+
+  private var pageControls: some View {
+    let position = model.pages.firstIndex(of: model.activePageID) ?? 0
+    return HStack(spacing: 8) {
+      Button("Previous Page", systemImage: "chevron.left") {
+        if position > 0 { model.openPage(model.pages[position - 1]) }
+      }
+      .labelStyle(.iconOnly)
+      .disabled(position == 0)
+      .help("Previous page")
+      Menu("Page \(position + 1) of \(model.pages.count)") {
+        Picker("Page", selection: Binding(get: { model.activePageID }, set: { model.openPage($0) })) {
+          ForEach(Array(model.pages.enumerated()), id: \.element) { offset, page in
+            Text("Page \(offset + 1)").tag(page)
+          }
+        }
+        .pickerStyle(.inline)
+      }
+      .fixedSize()
+      .monospacedDigit()
+      Button("Next Page", systemImage: "chevron.right") {
+        if position + 1 < model.pages.count { model.openPage(model.pages[position + 1]) }
+      }
+      .labelStyle(.iconOnly)
+      .disabled(position + 1 >= model.pages.count)
+      .help("Next page")
+      Spacer()
+      Button("New Page", systemImage: "plus", action: model.addPage)
+        .accessibilityIdentifier("scratchpad.newPage")
+    }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 8)
   }
 
   private var outputPane: some View {
@@ -127,8 +180,8 @@ struct ScratchpadView: View {
           }
         }
         .disabled(data == nil || model.isUpdating || usesImageFiles)
-        .help(usesImageFiles ? "Save to include the referenced ink images." : "Copy the output")
-        Button("Save…") {
+        .help(usesImageFiles ? "Export to include the referenced ink images." : "Copy the output")
+        Button("Export…") {
           if let data { save(data, as: format) }
         }
         .disabled(data == nil || model.isUpdating)

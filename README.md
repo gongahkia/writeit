@@ -56,7 +56,9 @@ To write in two languages, choose a primary and **Second language (on-device)** 
 
 ### Try the Scratchpad
 
-Choose **Open Scratchpad**, write or draw on the canvas, and pause briefly to see the live output. Erase a stroke by dragging over it, or use **Undo** to reverse a change. You can resize the window and drag the divider. Ink stays in memory for this app session. Use **Copy** or **Save** to keep the output.
+Choose **Open Scratchpad**, write or draw on the canvas, and pause briefly to see the live output. Scratchpad automatically saves ink and accepted review results in encrypted local storage. **New Page** opens a blank page in the same window. Use the page controls to return to earlier pages. WriteIt remembers the last open page and regenerates its live transcript. **Copy** and **Export** share the current page’s output.
+
+Erase individual strokes or use **Undo** to reverse changes on the current page. You can resize the window and drag the divider. To remove the saved notebook, choose **Privacy → Delete local data → Scratchpad**.
 
 - **Text.** Write a short phrase, erase a word, and write a replacement. Compare the updated output in Plain text, Markdown, and Org. These formats save the transcript as `.txt`, `.md`, or `.org`.
 - **Emphasis.** Draw a straight line under a word or through its middle. Choose **Rich Text** to see and keep the underline or strike-through in an RTF file, or save the corresponding markup in Markdown or Org. Plain text preserves the words.

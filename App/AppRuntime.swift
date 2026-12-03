@@ -36,14 +36,6 @@ final class AppRuntime {
     history = historyStore
     models = modelStore
     customModelSource = customModelSourceStore
-    dataDeletion = LocalDataDeletionController(
-      eraser: LocalDataEraser(
-        history: historyStore,
-        models: modelStore,
-        diagnostics: diagnosticStore,
-        metrics: metricsQueue,
-        erasePDFReviews: review.eraseLocalReviews
-      ))
     diagnostics = diagnosticStore
     metrics = metricsQueue
     let cloudProviderStore = CloudOCRProviderStore(defaults: defaults)
@@ -86,7 +78,19 @@ final class AppRuntime {
       foregroundApplicationResolver: foregroundApplicationResolver,
       profileOverrideResolver: profileOverrideResolver
     )
-    scratchpad = ScratchpadModel(recognition: capture.recognitionPipeline)
+    let scratchpadModel = ScratchpadModel(
+      recognition: capture.recognitionPipeline,
+      store: UITestConfiguration.isEnabled ? nil : ScratchpadStore())
+    scratchpad = scratchpadModel
+    dataDeletion = LocalDataDeletionController(
+      eraser: LocalDataEraser(
+        history: historyStore,
+        models: modelStore,
+        diagnostics: diagnosticStore,
+        metrics: metricsQueue,
+        erasePDFReviews: review.eraseLocalReviews,
+        eraseScratchpad: scratchpadModel.eraseNotebook
+      ))
   }
 
   func start() {
@@ -97,6 +101,7 @@ final class AppRuntime {
   }
 
   func stop() {
+    scratchpad.flush()
     diagnostics.record(.runtimeStopped)
     metrics.enqueue(.runtimeStopped)
     AppLog.app.info("runtime_stopped")

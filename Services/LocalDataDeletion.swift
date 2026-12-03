@@ -46,6 +46,7 @@ final class LocalDataEraser: LocalDataErasing {
   private let metrics: AnonymousMetricsQueue?
   private let credentials: any CredentialDataErasing
   private let erasePDFReviews: () throws -> Void
+  private let eraseScratchpad: () throws -> Void
 
   init(
     history: HistoryStore,
@@ -55,7 +56,8 @@ final class LocalDataEraser: LocalDataErasing {
     metricsDirectory: URL = MetricsQueueStore.defaultDirectory,
     metrics: AnonymousMetricsQueue? = nil,
     credentials: any CredentialDataErasing = KeychainCredentialDataEraser(),
-    erasePDFReviews: @escaping () throws -> Void = {}
+    erasePDFReviews: @escaping () throws -> Void = {},
+    eraseScratchpad: @escaping () throws -> Void = {}
   ) {
     self.history = history
     self.models = models
@@ -65,12 +67,14 @@ final class LocalDataEraser: LocalDataErasing {
     self.metrics = metrics
     self.credentials = credentials
     self.erasePDFReviews = erasePDFReviews
+    self.eraseScratchpad = eraseScratchpad
   }
 
   func erase(_ category: LocalDataCategory) throws {
     switch category {
     case .history: try history.erase()
     case .pdfReviews: try erasePDFReviews()
+    case .scratchpad: try eraseScratchpad()
     case .models: try models.eraseAll()
     case .diagnostics:
       if let diagnostics { try diagnostics.erase() }
@@ -78,7 +82,8 @@ final class LocalDataEraser: LocalDataErasing {
     case .metrics:
       if let metrics { try metrics.erase() }
       else { try MetricsQueueStore.erase(at: metricsDirectory) }
-    case .credentials: try credentials.eraseAll(excluding: [HistoryStore.keychainAccount, PDFReviewStore.keychainAccount])
+    case .credentials:
+      try credentials.eraseAll(excluding: [HistoryStore.keychainAccount, PDFReviewStore.keychainAccount, ScratchpadStore.keychainAccount])
     }
   }
 }

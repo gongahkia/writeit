@@ -4251,7 +4251,9 @@ struct LocalDataDeletionTests {
     #expect(try FileManager.default.contentsOfDirectory(atPath: modelsDirectory.path).isEmpty)
     #expect(FileManager.default.fileExists(atPath: diagnosticsDirectory.path) == false)
     #expect(FileManager.default.fileExists(atPath: metricsDirectory.path) == false)
-    #expect(credentials.excludedAccounts == [Set([HistoryStore.keychainAccount, PDFReviewStore.keychainAccount])])
+    #expect(credentials.excludedAccounts == [
+      Set([HistoryStore.keychainAccount, PDFReviewStore.keychainAccount, ScratchpadStore.keychainAccount]),
+    ])
     #expect(controller.deletedCategories == LocalDataCategory.allCases)
     #expect(controller.error == nil)
   }
@@ -5626,6 +5628,62 @@ private struct TestCloudOCRProviderTester: CloudOCRProviderTesting {
 
 @MainActor
 struct ScratchpadTests {
+  @Test("scratchpad autosaves pages and restores one editing surface and its review decisions")
+  func autosavesAndReopensPages() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = ScratchpadStore(directory: directory.appendingPathComponent("Notebook"), key: SymmetricKey(size: .bits256))
+    let dependencies = TestDependencies(trusted: false, recognition: SuccessfulRecognition())
+    let pipeline = dependencies.makeCaptureCoordinator().recognitionPipeline
+    let scratchpad = ScratchpadModel(recognition: pipeline, store: store)
+    scratchpad.openNotebook()
+    let first = scratchpad.activePageID
+
+    func draw(at x: CGFloat) {
+      scratchpad.session.beginStroke(at: InkPoint(x: x, y: 25, pressure: 0.5, timestamp: 0))
+      scratchpad.session.append(point: InkPoint(x: x + 24, y: 45, pressure: 0.5, timestamp: 1))
+      scratchpad.session.finishStroke()
+    }
+    draw(at: 20)
+    let firstInk = scratchpad.session.strokes
+    for _ in 0..<150 {
+      if try store.load()?.active.page.strokes == firstInk { break }
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(try store.load()?.active.page.strokes == firstInk)
+
+    scratchpad.reviewInk(in: CGRect(x: 10, y: 10, width: 50, height: 50))
+    for _ in 0..<150 {
+      if scratchpad.inkReview?.isChecking == false { break }
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    scratchpad.resolveInkReview(asImage: true)
+    scratchpad.addPage()
+    let second = scratchpad.activePageID
+    #expect(scratchpad.pages == [first, second])
+    #expect(scratchpad.session.strokes.isEmpty)
+
+    draw(at: 120)
+    let secondInk = scratchpad.session.strokes
+    scratchpad.openPage(first)
+    #expect(scratchpad.session.strokes == firstInk)
+    scratchpad.openPage(second)
+    #expect(scratchpad.session.strokes == secondInk)
+
+    let restored = ScratchpadModel(recognition: pipeline, store: store)
+    restored.openNotebook()
+    #expect(restored.activePageID == second)
+    #expect(restored.session.strokes == secondInk)
+    restored.openPage(first)
+    try await waitForPreview(restored)
+    #expect(restored.session.strokes == firstInk)
+    #expect(restored.document.attachments.count == 1)
+    try restored.eraseNotebook()
+    #expect(try store.load() == nil)
+    #expect(restored.pages.count == 1)
+    #expect(restored.session.strokes.isEmpty)
+  }
+
   @Test("ink review reads only the crop and can keep the crop as an undoable image")
   func reviewsOnlySelectedInk() async throws {
     let recognizer = RecordingRecognition()

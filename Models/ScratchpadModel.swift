@@ -20,14 +20,9 @@ final class ScratchpadModel: ObservableObject {
     case cloud(String)
   }
 
-  private struct Resolution {
-    let review: InkReview
-    let text: String?
-  }
-
   private struct Snapshot {
     let strokes: [InkStroke]
-    let resolutions: [Resolution]
+    let resolutions: [ScratchpadInkResolution]
   }
 
   private var reviewTask: Task<Void, Never>?
@@ -39,8 +34,18 @@ final class ScratchpadModel: ObservableObject {
   @Published private(set) var message: String?
   @Published private(set) var inkReview: InkReview?
   @Published private(set) var needsReview: CGRect?
+  @Published private(set) var pages: [UUID]
+  @Published private(set) var activePageID: UUID
+  @Published private(set) var isNotebookReady: Bool
+  @Published private(set) var storageMessage: String?
   @Published private var undoSnapshots: [Snapshot] = []
-  private var resolutions: [Resolution] = []
+  private var undoByPage: [UUID: [Snapshot]] = [:]
+  private var resolutions: [ScratchpadInkResolution] = []
+  private var temporaryPages: [UUID: ScratchpadPage] = [:]
+  private var lastSavedPage: ScratchpadPage
+  private var generation: UUID?
+  private let store: ScratchpadStore?
+  private var saveTask: Task<Void, Never>?
   private let recognition: CaptureRecognitionPipeline
   private var updateTask: Task<Void, Never>?
   private var recognizesMath = false
@@ -50,21 +55,149 @@ final class ScratchpadModel: ObservableObject {
     recognition.recognitionRegistry.availableBackends.filter { !$0.isLocal }
   }
   private var unreadInk: [InkStroke] {
-    let resolved = Set(resolutions.flatMap { $0.review.strokes.map(\.id) })
+    let resolved = Set(resolutions.flatMap(\.strokeIDs))
     return session.strokes.filter { !resolved.contains($0.id) }
   }
 
-  init(recognition: CaptureRecognitionPipeline) {
+  init(recognition: CaptureRecognitionPipeline, store: ScratchpadStore? = nil) {
+    let first = ScratchpadPage()
     self.recognition = recognition
-    session.canvasSize = CGSize(width: 400, height: 320)
+    self.store = store
+    pages = [first.id]
+    activePageID = first.id
+    lastSavedPage = first
+    isNotebookReady = store == nil
+    session.canvasSize = first.canvasSize
     session.transition(to: .opening)
     session.transition(to: .drawing)
     session.onStrokeStarted = { [weak self] in
+      self?.saveTask?.cancel()
       self?.rememberInk()
       self?.dismissInkReview()
       self?.beginUpdate()
     }
     session.onStrokeFinished = { [weak self] in self?.refresh() }
+  }
+
+  func openNotebook() {
+    guard !isNotebookReady else { return }
+    do {
+      let notebook = try store?.load()
+      isNotebookReady = true
+      storageMessage = nil
+      if let notebook { activate(notebook.active.page, pages: notebook.pages, generation: notebook.active.generation) }
+    } catch {
+      storageMessage = storageErrorMessage(error, default: "The saved Scratchpad could not be opened.")
+    }
+  }
+
+  func addPage() {
+    guard isNotebookReady, saveActivePage(force: true) else { return }
+    let page = ScratchpadPage()
+    do {
+      if let store {
+        let notebook = try store.addPage(page)
+        activate(notebook.active.page, pages: notebook.pages, generation: notebook.active.generation)
+      } else {
+        activate(page, pages: pages + [page.id], generation: nil)
+      }
+    } catch {
+      storageMessage = storageErrorMessage(error, default: "WriteIt couldn’t add a Scratchpad page.")
+    }
+  }
+
+  func openPage(_ id: UUID) {
+    guard isNotebookReady, id != activePageID, pages.contains(id), saveActivePage() else { return }
+    do {
+      if let store {
+        let notebook = try store.openPage(id)
+        activate(notebook.active.page, pages: notebook.pages, generation: notebook.active.generation)
+      } else {
+        let page = temporaryPages[id] ?? ScratchpadPage(id: id)
+        activate(page, pages: pages, generation: nil)
+      }
+    } catch {
+      storageMessage = storageErrorMessage(error, default: "WriteIt couldn’t open that Scratchpad page.")
+    }
+  }
+
+  func flush() { _ = saveActivePage() }
+
+  func retryStorage() {
+    if isNotebookReady { flush() }
+    else { openNotebook() }
+  }
+
+  func eraseNotebook() throws {
+    try store?.erase()
+    saveTask?.cancel()
+    saveTask = nil
+    undoSnapshots = []
+    undoByPage = [:]
+    temporaryPages = [:]
+    isNotebookReady = true
+    let first = ScratchpadPage()
+    activate(first, pages: [first.id], generation: nil)
+  }
+
+  private func activate(_ page: ScratchpadPage, pages: [UUID], generation: UUID?) {
+    saveTask?.cancel()
+    saveTask = nil
+    dismissInkReview()
+    undoByPage[activePageID] = undoSnapshots.isEmpty ? nil : undoSnapshots
+    undoSnapshots = undoByPage.removeValue(forKey: page.id) ?? []
+    self.pages = pages
+    activePageID = page.id
+    self.generation = generation
+    lastSavedPage = page
+    session.canvasSize = page.canvasSize
+    session.strokes = page.strokes
+    resolutions = page.resolutions
+    text = ""
+    document = ScratchpadDocument()
+    diagrams = nil
+    storageMessage = nil
+    refresh(immediately: true)
+  }
+
+  private func scheduleAutosave() {
+    guard store != nil else { return }
+    saveTask?.cancel()
+    saveTask = Task { [weak self] in
+      do { try await Task.sleep(for: .milliseconds(250)) }
+      catch { return }
+      guard !Task.isCancelled else { return }
+      self?.flush()
+    }
+  }
+
+  private func saveActivePage(force: Bool = false) -> Bool {
+    guard isNotebookReady else { return false }
+    saveTask?.cancel()
+    saveTask = nil
+    let page = ScratchpadPage(
+      id: activePageID, canvasSize: session.canvasSize, strokes: session.strokes, resolutions: resolutions)
+    guard let store else {
+      temporaryPages[page.id] = page
+      return true
+    }
+    if page == lastSavedPage && (!force || generation != nil) {
+      storageMessage = nil
+      return true
+    }
+    do {
+      generation = try store.save(page, replacing: generation).generation
+      lastSavedPage = page
+      storageMessage = nil
+      return true
+    } catch {
+      storageMessage = storageErrorMessage(error, default: "WriteIt couldn’t autosave the current page.")
+      return false
+    }
+  }
+
+  private func storageErrorMessage(_ error: Error, default fallback: String) -> String {
+    (error as? ScratchpadStorageError)?.errorDescription ?? fallback
   }
 
   func fitCanvas(to viewport: CGSize) {
@@ -115,7 +248,8 @@ final class ScratchpadModel: ObservableObject {
 
   func refresh(immediately: Bool = false) {
     beginUpdate()
-    resolutions.removeAll { selection(in: $0.review.selection) != $0.review.strokes }
+    resolutions.removeAll { selection(in: $0.selection).map(\.id) != $0.strokeIDs }
+    scheduleAutosave()
     guard !session.strokes.isEmpty else {
       text = ""
       document = ScratchpadDocument()
@@ -201,8 +335,11 @@ final class ScratchpadModel: ObservableObject {
     else { return }
     rememberInk()
     let selected = Set(review.strokes.map(\.id))
-    resolutions.removeAll { $0.review.strokes.contains { selected.contains($0.id) } }
-    resolutions.append(Resolution(review: review, text: asImage ? nil : review.suggestion))
+    resolutions.removeAll { $0.strokeIDs.contains(where: selected.contains) }
+    let content: ScratchpadInkResolution.Content = asImage ? .image(review.png) : .text(review.suggestion ?? "")
+    resolutions.append(ScratchpadInkResolution(
+      id: review.id, selection: review.selection, bounds: review.bounds,
+      strokeIDs: review.strokes.map(\.id), content: content))
     dismissInkReview()
     refresh(immediately: true)
   }
@@ -287,10 +424,9 @@ final class ScratchpadModel: ObservableObject {
     var result = ScratchpadDocument(
       text: transcript.text, recognition: transcript.lines, strokes: strokes, canvasSize: session.canvasSize)
     for resolution in resolutions {
-      if let text = resolution.text {
-        result.insert(ScratchpadDocument.Line(text: text, bounds: resolution.review.bounds))
-      } else {
-        result.insert(.init(id: resolution.review.id, bounds: resolution.review.bounds, png: resolution.review.png))
+      switch resolution.content {
+      case .text(let text): result.insert(ScratchpadDocument.Line(text: text, bounds: resolution.bounds))
+      case .image(let png): result.insert(.init(id: resolution.id, bounds: resolution.bounds, png: png))
       }
     }
     document = result
