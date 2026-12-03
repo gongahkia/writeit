@@ -12,18 +12,14 @@ struct CaptureRecognitionPipeline {
     let strokes: [InkStroke]
     let canvasSize: CGSize
     fileprivate let recognizer: any TextRecognizing
-    fileprivate let mathParts: [MathPart]
+    fileprivate let mathParts: [InlineMathInk.Piece]
+    fileprivate let inkStyle: InkStyle
     fileprivate let literalRules: LiteralReplacementRules
     fileprivate let regexRules: RegexReplacementRules
     fileprivate let enhancement: TextEnhancementRequest
     fileprivate let diagramImage: Data?
     fileprivate let diagramFormat: AIDiagramOutputFormat
     fileprivate let purpose: Purpose
-  }
-
-  fileprivate enum MathPart {
-    case ink(RecognitionRequest, isRadicand: Bool, isSingleCross: Bool)
-    case plus
   }
 
   struct Transcript {
@@ -83,8 +79,9 @@ struct CaptureRecognitionPipeline {
       canvasSize: session.canvasSize,
       recognizer: recognizer,
       mathParts: recognizesMath && recognizer.capabilities.isLocal
-        ? mathParts(for: session.strokes, request: request)
+        ? InlineMathInk.pieces(in: session.strokes) ?? []
         : [],
+      inkStyle: preferences.inkStyle,
       literalRules: preferences.literalReplacementRules,
       regexRules: preferences.regexReplacementRules,
       enhancement: TextEnhancementRequest(
@@ -146,64 +143,74 @@ struct CaptureRecognitionPipeline {
     return transcript
   }
 
-  private func mathParts(for strokes: [InkStroke], request: RecognitionRequest) -> [MathPart] {
-    guard let pieces = InlineMathInk.pieces(in: strokes) else { return [] }
-    var result: [MathPart] = []
-    for piece in pieces {
-      guard case .ink(let part) = piece else {
-        result.append(.plus)
-        continue
-      }
-      // Give Vision room around isolated glyphs and the ends of equation fragments.
-      let padding = max(8, part.bounds.height * 1.25)
-      let crop = part.bounds.insetBy(dx: -padding, dy: -padding)
-      let translated = part.strokes.map { stroke in
-        InkStroke(id: stroke.id, points: stroke.points.map { point in
-          var shifted = point
-          shifted.x -= crop.minX
-          shifted.y -= crop.minY
-          return shifted
-        })
-      }
-      let scale = min(2.5, 512 / max(crop.width, crop.height))
-      let output = CGSize(width: crop.width * scale, height: crop.height * scale)
-      guard let image = CaptureSession.renderedImageData(
-        strokes: translated, canvasSize: crop.size, style: preferences.inkStyle, outputSize: output)
-      else { return [] }
-      result.append(.ink(
-        RecognitionRequest(imageData: image, language: request.language, customWords: request.customWords),
-        isRadicand: part.isRadicand, isSingleCross: part.isSingleCross))
+  private func mathRequest(for part: InlineMathInk.Part, job: Job) throws -> RecognitionRequest {
+    // Give Vision room around isolated glyphs and the ends of equation fragments.
+    let padding = max(8, part.bounds.height * 1.25)
+    let crop = part.bounds.insetBy(dx: -padding, dy: -padding)
+    let translated = part.strokes.map { stroke in
+      InkStroke(id: stroke.id, points: stroke.points.map { point in
+        var shifted = point
+        shifted.x -= crop.minX
+        shifted.y -= crop.minY
+        return shifted
+      })
     }
-    return result
+    let scale = min(max(2.5, 144 / max(part.bounds.height, 1)), 512 / max(crop.width, crop.height))
+    let output = CGSize(width: crop.width * scale, height: crop.height * scale)
+    // Small scripts need room between their strokes when enlarged for OCR.
+    var style = job.inkStyle
+    style.baseWidth = min(style.baseWidth, max(1, part.bounds.height * 0.07))
+    guard let image = CaptureSession.renderedImageData(
+      strokes: translated, canvasSize: crop.size, style: style, outputSize: output)
+    else { throw RecognitionError.invalidImage }
+    return RecognitionRequest(imageData: image, language: job.request.language, customWords: job.request.customWords)
   }
 
   private func recognize(_ job: Job) async throws -> RecognitionResult {
     guard !job.mathParts.isEmpty else { return try await job.recognizer.recognize(job.request) }
-    var strings: [String] = []
     var candidates: [RecognitionResult] = []
-    for part in job.mathParts {
-      try Task.checkCancellation()
-      guard case .ink(let request, let isRadicand, let isSingleCross) = part else {
-        strings.append("+")
-        continue
-      }
-      do {
-        let candidate = try await job.recognizer.recognize(request)
-        guard !candidate.text.isEmpty else { throw RecognitionError.noText }
-        candidates.append(candidate)
-        strings.append(isRadicand ? "√(\(candidate.text))" : candidate.text)
-      } catch RecognitionError.noText where isSingleCross {
-        strings.append("√(x)")
-      } catch RecognitionError.noText {
-        throw RecognitionError.failed("Couldn’t read one part of the expression.")
-      }
-    }
+    let expression = try await recognizeMath(job.mathParts, job: job, candidates: &candidates)
     let confidence = candidates.map(\.confidence).reduce(0, +) / Float(max(candidates.count, 1))
     return RecognitionResult(
-      text: strings.joined(separator: " "),
+      text: expression,
       confidence: confidence,
       backendID: candidates.first?.backendID ?? job.recognizer.capabilities.identifier,
       languageResolution: candidates.first?.languageResolution ?? .identity(job.request.language))
+  }
+
+  private func recognizeMath(
+    _ parts: [InlineMathInk.Piece], job: Job, candidates: inout [RecognitionResult]
+  ) async throws -> String {
+    var strings: [String] = []
+    for part in parts {
+      try Task.checkCancellation()
+      switch part {
+      case .ink(let ink):
+        do {
+          let candidate = try await job.recognizer.recognize(mathRequest(for: ink, job: job))
+          guard !candidate.text.isEmpty else { throw RecognitionError.noText }
+          candidates.append(candidate)
+          strings.append(candidate.text)
+        } catch RecognitionError.noText where ink.isSingleCross {
+          strings.append("x")
+        } catch RecognitionError.noText {
+          throw RecognitionError.failed("Couldn’t read one part of the expression.")
+        }
+      case .symbol(let symbol):
+        strings.append(symbol)
+      case .radical(let body):
+        let text = try await recognizeMath(body, job: job, candidates: &candidates)
+        strings.append("√(\(text))")
+      case .fraction(let numerator, let denominator):
+        let top = try await recognizeMath(numerator, job: job, candidates: &candidates)
+        let bottom = try await recognizeMath(denominator, job: job, candidates: &candidates)
+        strings.append("\\frac{\(top)}{\(bottom)}")
+      case .script(let script, let body):
+        let text = try await recognizeMath(body, job: job, candidates: &candidates)
+        strings.append((strings.popLast() ?? "") + "\(script.rawValue){\(text)}")
+      }
+    }
+    return strings.joined(separator: " ")
   }
 
   func diagrams(_ job: Job, text: String) async throws -> Diagrams {

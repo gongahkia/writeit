@@ -45,6 +45,15 @@ struct MathematicalNotationFormatterTests {
     #expect(MathematicalNotationFormatter.markdown(source) == #"Try problem 2"# + "\n\n" +
       #"$x \div 2 + \sqrt{4}$"# + "\nThen check your answer.")
   }
+
+  @Test("formats scripts, relations, named functions, and math symbols")
+  func formatsExtendedNotation() {
+    #expect(MathematicalNotationFormatter.format("a₁₂ + x⁻¹² ≈ ∛8", as: .latex) ==
+      #"a_{12} + x^{-12} \approx \sqrt[3]{8}"#)
+    #expect(MathematicalNotationFormatter.format("sin(θ) + 5% ≤ ∞", as: .latex) ==
+      #"\sin(\theta ) + 5\% \le \infty"#)
+    #expect(MathematicalNotationFormatter.markdown(#"\frac{x}{y}"#) == #"$\frac{x}{y}$"#)
+  }
 }
 
 struct HistorySearchTests {
@@ -5599,7 +5608,7 @@ struct ScratchpadTests {
     #expect(InlineMathInk.pieces(in: [radical]) == nil)
     let pieces = try #require(InlineMathInk.pieces(in: [radical, operand]))
     #expect(pieces.count == 1)
-    guard case .ink(let part)? = pieces.first else {
+    guard case .radical(let body)? = pieces.first, case .ink(let part)? = body.first else {
       Issue.record("Expected the ink under the radical bar")
       return
     }
@@ -5608,7 +5617,7 @@ struct ScratchpadTests {
     let plus = [stroke([(100, 47), (122, 47)]), stroke([(111, 36), (111, 58)])]
     let withPlus = try #require(InlineMathInk.pieces(in: [radical, operand] + plus))
     #expect(withPlus.count == 2)
-    if case .plus? = withPlus.last {} else { Issue.record("Expected the plus sign after the radical") }
+    if case .symbol("+")? = withPlus.last {} else { Issue.record("Expected the plus sign after the radical") }
 
     scratchpad.setMathRecognition(true)
     try await waitForPreview(scratchpad)
@@ -5618,6 +5627,42 @@ struct ScratchpadTests {
     scratchpad.setMathRecognition(false)
     try await waitForPreview(scratchpad)
     #expect(scratchpad.text == "4")
+  }
+
+  @Test("stacked fractions and raised or lowered ink preserve their layout")
+  func recognizesFractionAndScripts() async throws {
+    let dependencies = TestDependencies(trusted: false, recognition: SuccessfulRecognition(text: "4"))
+    let scratchpad = ScratchpadModel(recognition: dependencies.makeCaptureCoordinator().recognitionPipeline)
+    func stroke(_ points: [(CGFloat, CGFloat)]) -> InkStroke {
+      InkStroke(points: points.map { x, y in InkPoint(x: x, y: y, pressure: 0.5, timestamp: 0) })
+    }
+    let top = stroke([(50, 28), (58, 13), (67, 28)])
+    let bar = stroke([(42, 35), (76, 35)])
+    let bottom = stroke([(52, 45), (71, 55), (51, 65)])
+    let fraction = try #require(InlineMathInk.pieces(in: [top, bar, bottom]))
+    guard case .fraction(let numerator, let denominator)? = fraction.first,
+      case .ink(let topPart)? = numerator.first, case .ink(let bottomPart)? = denominator.first
+    else {
+      Issue.record("Expected a stacked fraction")
+      return
+    }
+    #expect(topPart.strokes == [top])
+    #expect(bottomPart.strokes == [bottom])
+    scratchpad.session.strokes = [top, bar, bottom]
+    scratchpad.setMathRecognition(true)
+    try await waitForPreview(scratchpad)
+    #expect(scratchpad.text == #"\frac{4}{4}"#)
+
+    let base = stroke([(22, 48), (43, 62), (22, 80)])
+    for (script, expected) in [
+      (stroke([(48, 32), (60, 36), (49, 47)]), "4^{4}"),
+      (stroke([(48, 74), (60, 78), (49, 90)]), "4_{4}"),
+    ] {
+      scratchpad.session.strokes = [base, script]
+      scratchpad.refresh(immediately: true)
+      try await waitForPreview(scratchpad)
+      #expect(scratchpad.text == expected)
+    }
   }
 
   @Test("live scratchpad processes edits locally without delivery")

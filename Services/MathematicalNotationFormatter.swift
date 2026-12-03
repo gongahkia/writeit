@@ -14,7 +14,7 @@ enum MathematicalNotationFormatter {
   static func markdown(_ input: String) -> String {
     input.split(separator: "\n", omittingEmptySubsequences: false).map { line in
       let source = String(line)
-      guard isMathematical(source) else { return source }
+      guard !source.contains("$"), isMathematical(source) else { return source }
       let expression = tex(from: source)
       let unescapedWords = expression.replacingOccurrences(
         of: #"\\[a-zA-Z]+"#, with: "", options: .regularExpression)
@@ -24,8 +24,9 @@ enum MathematicalNotationFormatter {
   }
 
   private static func isMathematical(_ input: String) -> Bool {
-    input.range(
-      of: #"\b(?:plus|minus|times|multiplied by|divided by|over|equals|equal to|squared|cubed|square root|to the power of|less than|greater than|alpha|beta|gamma|theta|pi)\b|[0-9=+*/^×÷√−·±≤≥≠²³-]"#,
+    symbolReplacements.contains(where: { input.contains($0.0) })
+      || input.range(
+      of: #"\b(?:plus|minus|times|multiplied by|divided by|over|equals|equal to|squared|cubed|square root|cube root|to the power of|less than|greater than|alpha|beta|gamma|theta|pi|sin|cos|tan|log|ln|mod)\b|\\(?:frac|sqrt)\b|\b\p{L}!|\|[^|]+\||[0-9=+*/^_⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉ⁿᵢₙ∛∜-]"#,
       options: [.regularExpression, .caseInsensitive]
     ) != nil
   }
@@ -44,6 +45,7 @@ enum MathematicalNotationFormatter {
       pattern: #"\bsquare\s+root\s+of\s+([[:alnum:]]+)\b"#,
       with: #"\\sqrt{$1}"#
     )
+    value = replacing(value, pattern: #"\bcube\s+root\s+of\s+([[:alnum:]]+)\b"#, with: #"\\sqrt[3]{$1}"#)
     value = replacing(
       value,
       pattern: #"\b([[:alnum:]]+)\s+over\s+([[:alnum:]]+)\b"#,
@@ -56,6 +58,13 @@ enum MathematicalNotationFormatter {
     for (pattern, replacement) in wordReplacements {
       value = replacing(value, pattern: pattern, with: replacement)
     }
+    value = replacing(
+      value, pattern: #"\b(sin|cos|tan|arcsin|arccos|arctan|sinh|cosh|tanh|log|ln|exp)\s*(?=\()"#,
+      with: #"\\$1"#)
+    value = replacing(value, pattern: #"\bmod\b"#, with: #"\\bmod"#)
+    value = formatUnicodeScripts(in: value)
+    value = replacing(value, pattern: #"([\^_])\(([^()]*)\)"#, with: "$1{$2}")
+    value = replacing(value, pattern: #"([\^_])([+-]?[0-9]+|\p{L})"#, with: "$1{$2}")
     for (symbol, replacement) in symbolReplacements {
       value = value.replacingOccurrences(of: symbol, with: replacement)
     }
@@ -64,19 +73,45 @@ enum MathematicalNotationFormatter {
 
   private static func formatRadicals(in input: String) -> String {
     var value = input
-    while let radical = value.range(of: "√", options: .backwards) {
-      let tail = value[radical.upperBound...]
+    while let radical = value.lastIndex(where: { $0 == "√" || $0 == "∛" || $0 == "∜" }) {
+      let command = switch value[radical] {
+      case "∛": "\\sqrt[3]"
+      case "∜": "\\sqrt[4]"
+      default: "\\sqrt"
+      }
+      let tail = value[value.index(after: radical)...]
       let operand = tail.drop(while: \.isWhitespace)
       if operand.first == "(", let close = closingParenthesis(in: operand) {
         let radicand = operand[operand.index(after: operand.startIndex)..<close]
-        value.replaceSubrange(radical.lowerBound...close, with: "\\sqrt{\(radicand)}")
+        value.replaceSubrange(radical...close, with: "\(command){\(radicand)}")
       } else {
         let radicand = operand.prefix(while: { $0.isLetter || $0.isNumber || $0 == "." })
-        value.replaceSubrange(radical.lowerBound..<radicand.endIndex, with: "\\sqrt{\(radicand)}")
+        value.replaceSubrange(radical..<radicand.endIndex, with: "\(command){\(radicand)}")
       }
     }
     return value
   }
+
+  private static func formatUnicodeScripts(in source: String) -> String {
+    var result = ""
+    var marker: Character?
+    for character in source {
+      let upper = superscripts[character]
+      let mapped = upper ?? subscripts[character]
+      let nextMarker: Character? = upper != nil ? "^" : mapped != nil ? "_" : nil
+      if nextMarker != marker {
+        if marker != nil { result.append("}") }
+        if let nextMarker { result += "\(nextMarker){" }
+      }
+      marker = nextMarker
+      result.append(mapped ?? character)
+    }
+    if marker != nil { result.append("}") }
+    return result
+  }
+
+  private static let superscripts = Dictionary(uniqueKeysWithValues: zip("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿ", "0123456789+-n"))
+  private static let subscripts = Dictionary(uniqueKeysWithValues: zip("₀₁₂₃₄₅₆₇₈₉₊₋ᵢₙ", "0123456789+-in"))
 
   private static func closingParenthesis(in operand: Substring) -> String.Index? {
     var depth = 0
@@ -126,6 +161,11 @@ enum MathematicalNotationFormatter {
   private static let symbolReplacements = [
     ("×", #" \times "#), ("÷", #" \div "#), ("·", #" \cdot "#), ("−", "-"),
     ("±", #" \pm "#), ("≤", #" \le "#), ("≥", #" \ge "#), ("≠", #" \ne "#),
-    ("²", "^{2}"), ("³", "^{3}"),
+    ("≈", #" \approx "#), ("≡", #" \equiv "#), ("∝", #" \propto "#), ("∈", #" \in "#),
+    ("∉", #" \notin "#), ("∞", #" \infty "#), ("∑", #" \sum "#), ("∏", #" \prod "#),
+    ("∫", #" \int "#), ("∮", #" \oint "#), ("∂", #" \partial "#), ("∇", #" \nabla "#), ("°", #"^{\circ}"#),
+    ("α", #"\alpha "#), ("β", #"\beta "#), ("γ", #"\gamma "#), ("δ", #"\delta "#),
+    ("θ", #"\theta "#), ("λ", #"\lambda "#), ("π", #"\pi "#), ("σ", #"\sigma "#),
+    ("%", #"\%"#), ("√", #"\sqrt"#),
   ]
 }
