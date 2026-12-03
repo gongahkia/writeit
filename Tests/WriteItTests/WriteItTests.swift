@@ -29,6 +29,15 @@ struct MathematicalNotationFormatterTests {
       MathematicalNotationFormatter.format("ordinary prose", as: .mathJax) == "ordinary prose"
     )
   }
+
+  @Test("formats handwritten symbols and keeps the radical's group intact")
+  func formatsMathematicalSymbols() {
+    let expression = "x÷2 + √(2×(x−1)) ≤ 9"
+    #expect(MathematicalNotationFormatter.format(expression, as: .latex) == #"x \div 2 + \sqrt{2 \times (x-1)} \le 9"#)
+    #expect(MathematicalNotationFormatter.format("√9", as: .mathJax) == #"\(\sqrt{9}\)"#)
+    #expect(MathematicalNotationFormatter.format("2x3", as: .latex) == #"2 \times 3"#)
+    #expect(MathematicalNotationFormatter.format(expression, as: .plainText) == expression)
+  }
 }
 
 struct HistorySearchTests {
@@ -5569,6 +5578,41 @@ private struct TestCloudOCRProviderTester: CloudOCRProviderTesting {
 
 @MainActor
 struct ScratchpadTests {
+  @Test("switching to math output reads the ink under the radical bar")
+  func recognizesRadicalInMathOutput() async throws {
+    let dependencies = TestDependencies(trusted: false, recognition: SuccessfulRecognition(text: "4"))
+    let scratchpad = ScratchpadModel(recognition: dependencies.makeCaptureCoordinator().recognitionPipeline)
+    func stroke(_ points: [(CGFloat, CGFloat)]) -> InkStroke {
+      InkStroke(points: points.map { x, y in InkPoint(x: x, y: y, pressure: 0.5, timestamp: 0) })
+    }
+    let radical = stroke([(20, 54), (31, 70), (44, 20), (87, 20)])
+    let operand = stroke([(64, 32), (53, 50), (77, 50)])
+    scratchpad.session.strokes = [radical, operand]
+
+    #expect(InlineMathInk.pieces(in: [radical]) == nil)
+    let pieces = try #require(InlineMathInk.pieces(in: [radical, operand]))
+    #expect(pieces.count == 1)
+    guard case .ink(let part)? = pieces.first else {
+      Issue.record("Expected the ink under the radical bar")
+      return
+    }
+    #expect(part.strokes == [operand])
+
+    let plus = [stroke([(100, 47), (122, 47)]), stroke([(111, 36), (111, 58)])]
+    let withPlus = try #require(InlineMathInk.pieces(in: [radical, operand] + plus))
+    #expect(withPlus.count == 2)
+    if case .plus? = withPlus.last {} else { Issue.record("Expected the plus sign after the radical") }
+
+    scratchpad.setMathRecognition(true)
+    try await waitForPreview(scratchpad)
+    #expect(scratchpad.text == "√(4)")
+    #expect(MathematicalNotationFormatter.format(scratchpad.text, as: .mathJax) == #"\(\sqrt{4}\)"#)
+
+    scratchpad.setMathRecognition(false)
+    try await waitForPreview(scratchpad)
+    #expect(scratchpad.text == "4")
+  }
+
   @Test("live scratchpad processes edits locally without delivery")
   func recognizesAndEditsInk() async throws {
     let dependencies = TestDependencies(trusted: false, recognition: RecordingRecognition())

@@ -18,7 +18,7 @@ WriteIt is currently distributed as a source-first beta for Apple Silicon. It is
 - Editable review, retry, cancellation, undo, and no-ink feedback
 - Encrypted local history; new installs retain text only for seven days
 - Optional OpenAI-compatible text cleanup; only recognized text is sent
-- Optional local LaTeX or MathJax formatting for supported written mathematical phrases
+- Optional local LaTeX or MathJax output for supported handwritten symbols and math phrases
 - Deterministic flowchart export as ASCII, Mermaid, Excalidraw JSON, or SVG
 - Deterministic UML class, sequence, state, and use-case diagram export; use-case diagrams export as PlantUML, SVG, or Excalidraw because Mermaid has no native UML use-case syntax
 - Optional AI diagram fallback with explicit image-and-text consent
@@ -57,7 +57,7 @@ Use the menu bar pencil to start or cancel a capture, copy your last saved trans
 Choose **Open Scratchpad**, write or draw on the canvas, and pause briefly to see the live output. Erase a stroke by dragging over it, or use **Undo** to reverse a change. You can resize the window and drag the divider. Ink stays in memory for this app session. Use **Copy** or **Save** to keep the output.
 
 - **Text.** Write a short phrase, erase a word, and write a replacement. Compare the updated output in Plain text, Markdown, and Org. These formats save the same transcript as `.txt`, `.md`, or `.org`.
-- **Math.** Write `one over two plus x squared` and compare LaTeX with MathJax. Both format recognized math phrases. MathJax adds inline delimiters.
+- **Math.** Choose LaTeX or MathJax and write a line such as `x ÷ 2 + √4`. Draw the square-root hook and its horizontal bar as one stroke, with the `4` under the bar. Try `2 × 3` and `x²` as well. Both formats also accept recognized phrases such as `one over two plus x squared`. MathJax adds inline delimiters.
 - **Diagrams.** Draw two closed boxes and connect them with a stroke. Once a flowchart is detected, choose ASCII, Mermaid, SVG, or Excalidraw JSON from the format picker. Detected UML diagrams offer the formats supported for that diagram type.
 
 Scratchpad uses the same local recognition and diagram analysis as Quick Record. Live updates use an on-device backend and run local replacement rules. Copying or saving happens on demand.

@@ -11,6 +11,7 @@ final class ScratchpadModel: ObservableObject {
   @Published private var undoSnapshots: [[InkStroke]] = []
   private let recognition: CaptureRecognitionPipeline
   private var updateTask: Task<Void, Never>?
+  private var recognizesMath = false
 
   var canUndo: Bool { !undoSnapshots.isEmpty }
 
@@ -31,6 +32,12 @@ final class ScratchpadModel: ObservableObject {
       width: max(viewport.width.rounded(.down), session.canvasSize.width),
       height: max(viewport.height.rounded(.down), session.canvasSize.height))
     if size != session.canvasSize { session.canvasSize = size }
+  }
+
+  func setMathRecognition(_ enabled: Bool) {
+    guard recognizesMath != enabled else { return }
+    recognizesMath = enabled
+    refresh(immediately: true)
   }
 
   func clear() {
@@ -87,7 +94,8 @@ final class ScratchpadModel: ObservableObject {
       guard let imageData = session.renderedImageData(style: recognition.preferences.inkStyle) else {
         throw RecognitionError.invalidImage
       }
-      let job = try recognition.prepare(session, imageData: imageData, purpose: .livePreview)
+      let job = try recognition.prepare(
+        session, imageData: imageData, purpose: .livePreview, recognizesMath: recognizesMath)
       let transcript = try await recognition.transcribe(job)
       let nextDiagrams = try await recognition.diagrams(job, text: transcript.text)
       try Task.checkCancellation()

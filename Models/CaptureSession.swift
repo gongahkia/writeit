@@ -137,8 +137,10 @@ final class CaptureSession: ObservableObject {
       .representation(using: .png, properties: [:])
   }
 
-  static func renderedImageData(strokes: [InkStroke], canvasSize: CGSize, style: InkStyle) -> Data? {
-    renderedImage(strokes: strokes, canvasSize: canvasSize, style: style)?.tiffRepresentation
+  static func renderedImageData(
+    strokes: [InkStroke], canvasSize: CGSize, style: InkStyle, outputSize: CGSize? = nil
+  ) -> Data? {
+    renderedImage(strokes: strokes, canvasSize: canvasSize, style: style, outputSize: outputSize)?.tiffRepresentation
   }
 
   func exportedInkData(
@@ -165,10 +167,12 @@ final class CaptureSession: ObservableObject {
     onFirstStrokeAccepted?(duration)
   }
 
-  private static func renderedImage(strokes: [InkStroke], canvasSize: CGSize, style: InkStyle) -> NSBitmapImageRep? {
+  private static func renderedImage(
+    strokes: [InkStroke], canvasSize: CGSize, style: InkStyle, outputSize: CGSize? = nil
+  ) -> NSBitmapImageRep? {
     guard !strokes.isEmpty, canvasSize.width > 0, canvasSize.height > 0 else { return nil }
-    let output = InkRasterLayout.outputSize(for: canvasSize)
-    let pixels = InkRasterLayout.pixelSize(for: canvasSize)
+    let output = outputSize ?? InkRasterLayout.outputSize(for: canvasSize)
+    let pixels = InkRasterLayout.pixelSize(forOutput: output)
     let xScale = output.width / canvasSize.width
     let yScale = output.height / canvasSize.height
     guard let image = NSBitmapImageRep(
@@ -191,7 +195,16 @@ final class CaptureSession: ObservableObject {
     NSColor.white.setFill()
     NSBezierPath(rect: NSRect(origin: .zero, size: output)).fill()
     NSColor.black.setStroke()
-    for stroke in strokes where stroke.points.count > 1 {
+    for stroke in strokes {
+      if let dot = stroke.dot {
+        let center = CanvasCoordinateTransformer.renderPoint(dot, canvasSize: canvasSize, outputSize: output)
+        let diameter = style.lineWidth(for: dot.pressure, scale: min(xScale, yScale))
+        let circle = NSRect(
+          x: center.x - diameter / 2, y: center.y - diameter / 2, width: diameter, height: diameter)
+        NSColor.black.setFill()
+        NSBezierPath(ovalIn: circle).fill()
+        continue
+      }
       for (previous, point) in zip(stroke.points, stroke.points.dropFirst()) {
         let path = NSBezierPath()
         path.lineCapStyle = .round

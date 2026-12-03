@@ -257,7 +257,8 @@ final class CaptureCoordinator: ObservableObject {
     let mathematicalNotationFormat = preferences.mathematicalNotationFormat
     let job: CaptureRecognitionPipeline.Job
     do {
-      job = try recognitionPipeline.prepare(session, imageData: imageData, purpose: .quickRecord)
+      job = try recognitionPipeline.prepare(
+        session, imageData: imageData, purpose: .quickRecord, recognizesMath: mathematicalNotationFormat != .plainText)
     } catch {
       completeRecognitionFailure(error)
       return

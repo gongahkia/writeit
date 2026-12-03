@@ -12,12 +12,18 @@ struct CaptureRecognitionPipeline {
     let strokes: [InkStroke]
     let canvasSize: CGSize
     fileprivate let recognizer: any TextRecognizing
+    fileprivate let mathParts: [MathPart]
     fileprivate let literalRules: LiteralReplacementRules
     fileprivate let regexRules: RegexReplacementRules
     fileprivate let enhancement: TextEnhancementRequest
     fileprivate let diagramImage: Data?
     fileprivate let diagramFormat: AIDiagramOutputFormat
     fileprivate let purpose: Purpose
+  }
+
+  fileprivate enum MathPart {
+    case ink(RecognitionRequest, isRadicand: Bool, isSingleCross: Bool)
+    case plus
   }
 
   struct Transcript {
@@ -43,7 +49,9 @@ struct CaptureRecognitionPipeline {
   let diagramTranslator: any DiagramTranslating
   let profileOverrideResolver: AppProfileOverrideResolver
 
-  func prepare(_ session: CaptureSession, imageData: Data, purpose: Purpose) throws -> Job {
+  func prepare(
+    _ session: CaptureSession, imageData: Data, purpose: Purpose, recognizesMath: Bool = false
+  ) throws -> Job {
     let bundleID = session.foregroundBundleIdentifier
     let localPreview = purpose == .livePreview
     let request = RecognitionRequest(
@@ -73,6 +81,9 @@ struct CaptureRecognitionPipeline {
       strokes: session.strokes,
       canvasSize: session.canvasSize,
       recognizer: recognizer,
+      mathParts: recognizesMath && recognizer.capabilities.isLocal
+        ? mathParts(for: session.strokes, request: request)
+        : [],
       literalRules: preferences.literalReplacementRules,
       regexRules: preferences.regexReplacementRules,
       enhancement: TextEnhancementRequest(
@@ -91,7 +102,7 @@ struct CaptureRecognitionPipeline {
     try Task.checkCancellation()
     let candidate: RecognitionResult
     do {
-      candidate = try await job.recognizer.recognize(job.request)
+      candidate = try await recognize(job)
     } catch RecognitionError.noText where job.purpose == .livePreview {
       return Transcript(text: "", metadata: nil)
     }
@@ -132,6 +143,66 @@ struct CaptureRecognitionPipeline {
     }
     try Task.checkCancellation()
     return transcript
+  }
+
+  private func mathParts(for strokes: [InkStroke], request: RecognitionRequest) -> [MathPart] {
+    guard let pieces = InlineMathInk.pieces(in: strokes) else { return [] }
+    var result: [MathPart] = []
+    for piece in pieces {
+      guard case .ink(let part) = piece else {
+        result.append(.plus)
+        continue
+      }
+      // Give Vision room around isolated glyphs and the ends of equation fragments.
+      let padding = max(8, part.bounds.height * 1.25)
+      let crop = part.bounds.insetBy(dx: -padding, dy: -padding)
+      let translated = part.strokes.map { stroke in
+        InkStroke(id: stroke.id, points: stroke.points.map { point in
+          var shifted = point
+          shifted.x -= crop.minX
+          shifted.y -= crop.minY
+          return shifted
+        })
+      }
+      let scale = min(2.5, 512 / max(crop.width, crop.height))
+      let output = CGSize(width: crop.width * scale, height: crop.height * scale)
+      guard let image = CaptureSession.renderedImageData(
+        strokes: translated, canvasSize: crop.size, style: preferences.inkStyle, outputSize: output)
+      else { return [] }
+      result.append(.ink(
+        RecognitionRequest(imageData: image, language: request.language, customWords: request.customWords),
+        isRadicand: part.isRadicand, isSingleCross: part.isSingleCross))
+    }
+    return result
+  }
+
+  private func recognize(_ job: Job) async throws -> RecognitionResult {
+    guard !job.mathParts.isEmpty else { return try await job.recognizer.recognize(job.request) }
+    var strings: [String] = []
+    var candidates: [RecognitionResult] = []
+    for part in job.mathParts {
+      try Task.checkCancellation()
+      guard case .ink(let request, let isRadicand, let isSingleCross) = part else {
+        strings.append("+")
+        continue
+      }
+      do {
+        let candidate = try await job.recognizer.recognize(request)
+        guard !candidate.text.isEmpty else { throw RecognitionError.noText }
+        candidates.append(candidate)
+        strings.append(isRadicand ? "√(\(candidate.text))" : candidate.text)
+      } catch RecognitionError.noText where isSingleCross {
+        strings.append("√(x)")
+      } catch RecognitionError.noText {
+        throw RecognitionError.failed("Couldn’t read one part of the expression.")
+      }
+    }
+    let confidence = candidates.map(\.confidence).reduce(0, +) / Float(max(candidates.count, 1))
+    return RecognitionResult(
+      text: strings.joined(separator: " "),
+      confidence: confidence,
+      backendID: candidates.first?.backendID ?? job.recognizer.capabilities.identifier,
+      languageResolution: candidates.first?.languageResolution ?? .identity(job.request.language))
   }
 
   func diagrams(_ job: Job, text: String) async throws -> Diagrams {

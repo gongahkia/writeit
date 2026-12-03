@@ -12,7 +12,14 @@ struct InkCanvas: View {
     GeometryReader { proxy in
       ZStack {
         Canvas { context, _ in
-          for stroke in session.strokes where stroke.points.count > 1 {
+          for stroke in session.strokes {
+            if let dot = stroke.dot {
+              let diameter = style.lineWidth(for: dot.pressure)
+              let circle = CGRect(
+                x: dot.x - diameter / 2, y: dot.y - diameter / 2, width: diameter, height: diameter)
+              context.fill(Path(ellipseIn: circle), with: .color(inkColor))
+              continue
+            }
             for (previous, point) in zip(stroke.points, stroke.points.dropFirst()) {
               var path = Path()
               path.move(to: CGPoint(x: previous.x, y: previous.y))

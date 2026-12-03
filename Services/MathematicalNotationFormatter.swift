@@ -13,13 +13,13 @@ enum MathematicalNotationFormatter {
 
   private static func isMathematical(_ input: String) -> Bool {
     input.range(
-      of: #"\b(?:plus|minus|times|multiplied by|divided by|over|equals|equal to|squared|cubed|square root|to the power of|less than|greater than|alpha|beta|gamma|theta|pi)\b|[0-9=+*/^²³-]"#,
+      of: #"\b(?:plus|minus|times|multiplied by|divided by|over|equals|equal to|squared|cubed|square root|to the power of|less than|greater than|alpha|beta|gamma|theta|pi)\b|[0-9=+*/^×÷√−·±≤≥≠²³-]"#,
       options: [.regularExpression, .caseInsensitive]
     ) != nil
   }
 
   private static func tex(from input: String) -> String {
-    var value = TextSanitizer.normalize(input)
+    var value = formatRadicals(in: TextSanitizer.normalize(input))
     value = replacing(
       value,
       pattern: #"\b([[:alnum:]]+)\s+to\s+the\s+power\s+of\s+([[:alnum:]]+)\b"#,
@@ -37,14 +37,47 @@ enum MathematicalNotationFormatter {
       pattern: #"\b([[:alnum:]]+)\s+over\s+([[:alnum:]]+)\b"#,
       with: #"\\frac{$1}{$2}"#
     )
+    value = replacing(value, pattern: #"(?<=[0-9])\s*[xX]\s*(?=[0-9])"#, with: "×")
     for (pattern, replacement) in phraseReplacements {
       value = replacing(value, pattern: pattern, with: replacement)
     }
     for (pattern, replacement) in wordReplacements {
       value = replacing(value, pattern: pattern, with: replacement)
     }
-    return value.replacingOccurrences(of: "²", with: "^{2}")
-      .replacingOccurrences(of: "³", with: "^{3}")
+    for (symbol, replacement) in symbolReplacements {
+      value = value.replacingOccurrences(of: symbol, with: replacement)
+    }
+    return TextSanitizer.normalize(value)
+  }
+
+  private static func formatRadicals(in input: String) -> String {
+    var value = input
+    while let radical = value.range(of: "√", options: .backwards) {
+      let tail = value[radical.upperBound...]
+      let operand = tail.drop(while: \.isWhitespace)
+      if operand.first == "(", let close = closingParenthesis(in: operand) {
+        let radicand = operand[operand.index(after: operand.startIndex)..<close]
+        value.replaceSubrange(radical.lowerBound...close, with: "\\sqrt{\(radicand)}")
+      } else {
+        let radicand = operand.prefix(while: { $0.isLetter || $0.isNumber || $0 == "." })
+        value.replaceSubrange(radical.lowerBound..<radicand.endIndex, with: "\\sqrt{\(radicand)}")
+      }
+    }
+    return value
+  }
+
+  private static func closingParenthesis(in operand: Substring) -> String.Index? {
+    var depth = 0
+    for index in operand.indices {
+      switch operand[index] {
+      case "(": depth += 1
+      case ")":
+        depth -= 1
+        if depth == 0 { return index }
+      default: break
+      }
+    }
+    return nil
   }
 
   private static func replacing(_ value: String, pattern: String, with replacement: String) -> String {
@@ -76,5 +109,11 @@ enum MathematicalNotationFormatter {
     (#"\bminus\b"#, "-"), (#"\btimes\b"#, #"\\times"#), (#"\bequals\b"#, "="),
     (#"\balpha\b"#, #"\\alpha"#), (#"\bbeta\b"#, #"\\beta"#),
     (#"\bgamma\b"#, #"\\gamma"#), (#"\btheta\b"#, #"\\theta"#), (#"\bpi\b"#, #"\\pi"#),
+  ]
+
+  private static let symbolReplacements = [
+    ("×", #" \times "#), ("÷", #" \div "#), ("·", #" \cdot "#), ("−", "-"),
+    ("±", #" \pm "#), ("≤", #" \le "#), ("≥", #" \ge "#), ("≠", #" \ne "#),
+    ("²", "^{2}"), ("³", "^{3}"),
   ]
 }

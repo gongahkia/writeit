@@ -321,8 +321,11 @@ enum InkRasterLayout {
   }
 
   static func pixelSize(for canvasSize: CGSize) -> (width: Int, height: Int) {
-    let output = outputSize(for: canvasSize)
-    return (
+    pixelSize(forOutput: outputSize(for: canvasSize))
+  }
+
+  static func pixelSize(forOutput output: CGSize) -> (width: Int, height: Int) {
+    (
       Int((output.width * backingScale).rounded(.up)),
       Int((output.height * backingScale).rounded(.up))
     )
@@ -357,6 +360,11 @@ struct InkStyle: Equatable, Sendable {
 struct InkStroke: Identifiable, Codable, Hashable {
   var id = UUID()
   var points: [InkPoint]
+
+  var dot: InkPoint? {
+    guard let first = points.first, points.allSatisfy({ $0.x == first.x && $0.y == first.y }) else { return nil }
+    return first
+  }
 }
 
 struct HistoryEntry: Identifiable, Codable, Hashable {

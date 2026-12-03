@@ -45,6 +45,9 @@ struct ScratchpadView: View {
       if updating { exportMessage = nil }
     }
     .onChange(of: format) { _, _ in exportMessage = nil }
+    .onChange(of: format.mathFormat != .plainText, initial: true) { _, enabled in
+      model.setMathRecognition(enabled)
+    }
     .onChange(of: preferences.recognitionLanguage) { _, _ in model.refresh() }
     .onChange(of: preferences.recognitionBackendID) { _, _ in model.refresh() }
   }
