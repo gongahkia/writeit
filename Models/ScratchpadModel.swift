@@ -3,18 +3,56 @@ import Combine
 
 @MainActor
 final class ScratchpadModel: ObservableObject {
+  struct InkReview: Identifiable {
+    let id = UUID()
+    let selection: CGRect
+    let bounds: CGRect
+    let strokes: [InkStroke]
+    let png: Data
+    var suggestion: String?
+    var status = "Checking the cropped ink on this Mac…"
+    var isChecking = true
+  }
+
+  enum ReviewRoute {
+    case detail
+    case localModel
+    case cloud(String)
+  }
+
+  private struct Resolution {
+    let review: InkReview
+    let text: String?
+  }
+
+  private struct Snapshot {
+    let strokes: [InkStroke]
+    let resolutions: [Resolution]
+  }
+
+  private var reviewTask: Task<Void, Never>?
   let session = CaptureSession()
   @Published private(set) var text = ""
   @Published private(set) var document = ScratchpadDocument()
   @Published private(set) var diagrams: CaptureRecognitionPipeline.Diagrams?
   @Published private(set) var isUpdating = false
   @Published private(set) var message: String?
-  @Published private var undoSnapshots: [[InkStroke]] = []
+  @Published private(set) var inkReview: InkReview?
+  @Published private(set) var needsReview: CGRect?
+  @Published private var undoSnapshots: [Snapshot] = []
+  private var resolutions: [Resolution] = []
   private let recognition: CaptureRecognitionPipeline
   private var updateTask: Task<Void, Never>?
   private var recognizesMath = false
 
   var canUndo: Bool { !undoSnapshots.isEmpty }
+  var cloudBackends: [RecognitionBackendCapabilities] {
+    recognition.recognitionRegistry.availableBackends.filter { !$0.isLocal }
+  }
+  private var unreadInk: [InkStroke] {
+    let resolved = Set(resolutions.flatMap { $0.review.strokes.map(\.id) })
+    return session.strokes.filter { !resolved.contains($0.id) }
+  }
 
   init(recognition: CaptureRecognitionPipeline) {
     self.recognition = recognition
@@ -23,6 +61,7 @@ final class ScratchpadModel: ObservableObject {
     session.transition(to: .drawing)
     session.onStrokeStarted = { [weak self] in
       self?.rememberInk()
+      self?.dismissInkReview()
       self?.beginUpdate()
     }
     session.onStrokeFinished = { [weak self] in self?.refresh() }
@@ -45,12 +84,16 @@ final class ScratchpadModel: ObservableObject {
     guard !session.strokes.isEmpty else { return }
     rememberInk()
     session.clear()
+    resolutions = []
+    dismissInkReview()
     refresh()
   }
 
   func undo() {
-    guard let strokes = undoSnapshots.popLast() else { return }
-    session.strokes = strokes
+    guard let snapshot = undoSnapshots.popLast() else { return }
+    session.strokes = snapshot.strokes
+    resolutions = snapshot.resolutions
+    dismissInkReview()
     refresh()
   }
 
@@ -66,11 +109,13 @@ final class ScratchpadModel: ObservableObject {
     guard remaining.count != session.strokes.count else { return }
     rememberInk()
     session.strokes = remaining
+    dismissInkReview()
     refresh()
   }
 
   func refresh(immediately: Bool = false) {
     beginUpdate()
+    resolutions.removeAll { selection(in: $0.review.selection) != $0.review.strokes }
     guard !session.strokes.isEmpty else {
       text = ""
       document = ScratchpadDocument()
@@ -90,25 +135,138 @@ final class ScratchpadModel: ObservableObject {
     }
   }
 
+  func reviewInk(in rect: CGRect) {
+    let selected = selection(in: rect)
+    guard let bounds = Self.bounds(of: selected) else {
+      message = "Drag around the complete strokes you want to review."
+      return
+    }
+    let padding = max(8, min(bounds.height, 48) * 0.6)
+    let crop = bounds.insetBy(dx: -padding, dy: -padding)
+    let translated = selected.map { stroke in
+      InkStroke(id: stroke.id, points: stroke.points.map { point in
+        var shifted = point
+        shifted.x -= crop.minX
+        shifted.y -= crop.minY
+        return shifted
+      })
+    }
+    let scale = min(5, 640 / max(crop.width, crop.height))
+    let size = CGSize(width: crop.width * scale, height: crop.height * scale)
+    guard let data = CaptureSession.renderedImageData(
+      strokes: translated, canvasSize: crop.size, style: recognition.preferences.inkStyle, outputSize: size),
+      let png = NSBitmapImageRep(data: data)?.representation(using: .png, properties: [:])
+    else {
+      message = RecognitionError.invalidImage.errorDescription
+      return
+    }
+    dismissInkReview()
+    inkReview = InkReview(selection: rect, bounds: bounds, strokes: selected, png: png)
+    retryInkReview(.detail)
+  }
+
+  func retryInkReview(_ route: ReviewRoute, reviewID: UUID? = nil) {
+    guard let review = inkReview, reviewID == nil || reviewID == review.id else { return }
+    if case .cloud = route, reviewID != review.id { return }
+    reviewTask?.cancel()
+    inkReview?.isChecking = true
+    inkReview?.status = switch route {
+    case .detail: "Checking the cropped ink on this Mac…"
+    case .localModel: "Reading the crop with the local handwriting model…"
+    case .cloud: "Reading the crop with the selected cloud provider…"
+    }
+    reviewTask = Task { [weak self] in
+      guard let self else { return }
+      do {
+        let result = try await self.readReview(review, via: route)
+        try Task.checkCancellation()
+        guard self.inkReview?.id == review.id else { return }
+        let suggestion = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !suggestion.isEmpty else { throw RecognitionError.noText }
+        self.inkReview?.suggestion = suggestion
+        self.inkReview?.status = "Check the suggested text against the crop."
+      } catch {
+        guard !Task.isCancelled, self.inkReview?.id == review.id else { return }
+        self.inkReview?.status = AppErrorPresentation.recognition(error).message
+      }
+      self.inkReview?.isChecking = false
+      self.reviewTask = nil
+    }
+  }
+
+  func resolveInkReview(asImage: Bool) {
+    guard let review = inkReview, !review.isChecking,
+      asImage || review.suggestion != nil,
+      selection(in: review.selection) == review.strokes
+    else { return }
+    rememberInk()
+    let selected = Set(review.strokes.map(\.id))
+    resolutions.removeAll { $0.review.strokes.contains { selected.contains($0.id) } }
+    resolutions.append(Resolution(review: review, text: asImage ? nil : review.suggestion))
+    dismissInkReview()
+    refresh(immediately: true)
+  }
+
+  func dismissInkReview() {
+    reviewTask?.cancel()
+    reviewTask = nil
+    inkReview = nil
+  }
+
+  private func readReview(_ review: InkReview, via route: ReviewRoute) async throws -> RecognitionResult {
+    try Task.checkCancellation()
+    let cloud: Bool
+    let backend: RecognitionBackendCapabilities
+    switch route {
+    case .detail, .localModel:
+      cloud = false
+      guard let local = recognition.recognitionRegistry.availableBackends.first(where: \.isLocal) else {
+        throw RecognitionError.unavailable("An on-device recognizer is unavailable.")
+      }
+      backend = local
+    case .cloud(let identifier):
+      cloud = true
+      guard let provider = cloudBackends.first(where: { $0.identifier == identifier }) else {
+        throw RecognitionError.unavailable("The selected cloud provider is unavailable.")
+      }
+      backend = provider
+    }
+    let recognizer = try recognition.recognitionRegistry.recognizer(for: backend.identifier)
+    guard recognizer.capabilities.isLocal != cloud else {
+      throw RecognitionError.unavailable("The selected recognition route is unavailable.")
+    }
+    let request = RecognitionRequest(
+      imageData: review.png, language: recognition.preferences.recognitionLanguage,
+      allowsCloudOCR: cloud, customWords: recognition.preferences.customWords, preservesLineBreaks: true)
+    if case .localModel = route {
+      guard let vision = recognizer as? RecognitionService else {
+        throw RecognitionError.unavailable("The local handwriting model is unavailable.")
+      }
+      return try await vision.recognizeWithLocalModel(request)
+    }
+    return try await recognizer.recognize(request)
+  }
+
   private func recognizeInk() async {
     do {
       try Task.checkCancellation()
-      guard let imageData = session.renderedImageData(style: recognition.preferences.inkStyle) else {
+      let strokes = unreadInk
+      if strokes.isEmpty {
+        finish(transcript: .init(text: "", metadata: nil), strokes: [], diagrams: nil)
+        return
+      }
+      guard let imageData = CaptureSession.renderedImageData(
+        strokes: strokes, canvasSize: session.canvasSize, style: recognition.preferences.inkStyle)
+      else {
         throw RecognitionError.invalidImage
       }
       let job = try recognition.prepare(
-        session, imageData: imageData, purpose: .livePreview, recognizesMath: recognizesMath)
+        session, imageData: imageData, purpose: .livePreview,
+        recognizesMath: recognizesMath, strokes: strokes)
       let transcript = try await recognition.transcribe(job)
       let nextDiagrams = try await recognition.diagrams(job, text: transcript.text)
       try Task.checkCancellation()
-      text = transcript.text
-      document = ScratchpadDocument(
-        text: transcript.text, recognition: transcript.lines, strokes: job.strokes, canvasSize: job.canvasSize)
-      diagrams = nextDiagrams.isEmpty ? nil : nextDiagrams
-      message = transcript.notices.first
-      if text.isEmpty && diagrams == nil { message = RecognitionError.noText.errorDescription }
-      isUpdating = false
-      updateTask = nil
+      finish(transcript: transcript, strokes: strokes, diagrams: nextDiagrams.isEmpty ? nil : nextDiagrams)
     } catch is CancellationError {
       if !Task.isCancelled { finishWithError(RecognitionError.failed("Recognition was interrupted.")) }
     } catch {
@@ -117,12 +275,65 @@ final class ScratchpadModel: ObservableObject {
   }
 
   private func finishWithError(_ error: Error) {
-    text = ""
-    document = ScratchpadDocument()
-    diagrams = nil
+    finish(transcript: .init(text: "", metadata: nil), strokes: unreadInk, diagrams: nil)
     message = AppErrorPresentation.recognition(error).message
+  }
+
+  private func finish(
+    transcript: CaptureRecognitionPipeline.Transcript, strokes: [InkStroke],
+    diagrams: CaptureRecognitionPipeline.Diagrams?
+  ) {
+    var result = ScratchpadDocument(
+      text: transcript.text, recognition: transcript.lines, strokes: strokes, canvasSize: session.canvasSize)
+    for resolution in resolutions {
+      if let text = resolution.text {
+        result.insert(ScratchpadDocument.Line(text: text, bounds: resolution.review.bounds))
+      } else {
+        result.insert(.init(id: resolution.review.id, bounds: resolution.review.bounds, png: resolution.review.png))
+      }
+    }
+    document = result
+    text = result.lines.map(\.text).joined(separator: "\n")
+    self.diagrams = diagrams
+    needsReview = diagrams == nil ? suggestedReview(for: transcript, strokes: strokes) : nil
+    message = transcript.notices.first
+    if !result.hasContent && diagrams == nil { message = RecognitionError.noText.errorDescription }
     isUpdating = false
     updateTask = nil
+  }
+
+  private func suggestedReview(for transcript: CaptureRecognitionPipeline.Transcript, strokes: [InkStroke]) -> CGRect? {
+    if transcript.text.isEmpty { return Self.bounds(of: strokes)?.insetBy(dx: -2, dy: -2) }
+    let lines = transcript.lines.compactMap { line -> (CGRect, Float)? in
+      guard let box = line.bounds else { return nil }
+      return (ScratchpadInkGeometry.canvasRect(box, canvasSize: session.canvasSize), line.confidence)
+    }
+    guard !lines.isEmpty else { return nil }
+    let boxes = strokes.compactMap(ScratchpadInkGeometry.bounds)
+    let lowConfidence = lines.first { $0.1 < 0.58 }?.0
+    let uncovered = boxes.first { bounds in
+      max(bounds.width, bounds.height) > 12 && !lines.contains { line, _ in
+        line.insetBy(dx: -line.height * 0.35, dy: -line.height * 0.45)
+          .intersects(bounds.insetBy(dx: -1, dy: -1))
+      }
+    }
+    guard let seed = lowConfidence ?? uncovered else { return nil }
+    let neighborhood = seed.insetBy(dx: -10, dy: -8)
+    let nearby = boxes.filter { neighborhood.intersects($0.insetBy(dx: -1, dy: -1)) }
+    return nearby.reduce(seed) { $0.union($1) }.insetBy(dx: -2, dy: -2)
+  }
+
+  private func selection(in rect: CGRect) -> [InkStroke] {
+    session.strokes.filter { stroke in
+      guard let bounds = ScratchpadInkGeometry.bounds(of: stroke) else { return false }
+      return rect.contains(bounds)
+    }
+  }
+
+  private static func bounds(of strokes: [InkStroke]) -> CGRect? {
+    let boxes = strokes.compactMap(ScratchpadInkGeometry.bounds)
+    guard !boxes.isEmpty else { return nil }
+    return boxes.reduce(CGRect.null) { $0.union($1) }
   }
 
   private func beginUpdate() {
@@ -130,11 +341,12 @@ final class ScratchpadModel: ObservableObject {
     updateTask = nil
     isUpdating = true
     message = nil
+    needsReview = nil
   }
 
   private func rememberInk() {
     if undoSnapshots.count == 50 { undoSnapshots.removeFirst() }
-    undoSnapshots.append(session.strokes)
+    undoSnapshots.append(Snapshot(strokes: session.strokes, resolutions: resolutions))
   }
 
   private static func strokeMask(_ points: [CGPoint], width: CGFloat) -> CGPath? {

@@ -33,4 +33,33 @@ struct ScratchpadDocumentTests {
     #expect(rich.attribute(.underlineStyle, at: 0, effectiveRange: nil) as? Int == NSUnderlineStyle.single.rawValue)
     #expect(rich.attribute(.strikethroughStyle, at: 5, effectiveRange: nil) as? Int == NSUnderlineStyle.single.rawValue)
   }
+
+  @Test("an unresolved crop embeds in RTFD and saves beside Markdown")
+  func savesInkImage() throws {
+    let png = try #require(Data(base64Encoded:
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aN2UAAAAASUVORK5CYII="))
+    let attachment = ScratchpadDocument.Attachment(
+      id: UUID(), bounds: CGRect(x: 10, y: 20, width: 40, height: 30), png: png)
+    var document = ScratchpadDocument()
+    document.insert(.init(text: "Before", bounds: CGRect(x: 5, y: 1, width: 30, height: 14)))
+    document.insert(.init(text: "After", bounds: CGRect(x: 5, y: 60, width: 30, height: 14)))
+    document.insert(attachment)
+    let source = document.source(as: .markdown)
+    #expect(source == "Before\n\n![Handwriting](\(attachment.filename))\n\nAfter")
+
+    let rich = document.richText()
+    let range = NSRange(location: 0, length: rich.length)
+    let attributes: [NSAttributedString.DocumentAttributeKey: Any] = [.documentType: NSAttributedString.DocumentType.rtfd]
+    let package = try rich.fileWrapper(from: range, documentAttributes: attributes)
+    #expect(package.fileWrappers?.values.contains { $0.regularFileContents == png } == true)
+    #expect(try rich.data(from: range, documentAttributes: attributes).isEmpty == false)
+
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let output = directory.appendingPathComponent("notes.md")
+    try ScratchpadDocument.save(Data(source.utf8), to: output, attachments: document.attachments)
+    #expect(try Data(contentsOf: directory.appendingPathComponent(attachment.filename)) == png)
+    #expect(try String(contentsOf: output, encoding: .utf8) == source)
+  }
 }

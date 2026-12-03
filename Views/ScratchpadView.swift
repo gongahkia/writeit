@@ -7,29 +7,35 @@ struct ScratchpadView: View {
 
   @ObservedObject var model: ScratchpadModel
   @ObservedObject var preferences: Preferences
-  @State private var isErasing = false
+  @State private var tool = ScratchpadTool.pen
   @State private var format = ScratchpadOutputFormat.plainText
   @State private var exportMessage: String?
 
   var body: some View {
     HSplitView {
-      ScratchpadCanvas(session: model.session, model: model, style: preferences.inkStyle, isErasing: isErasing)
+      ScratchpadCanvas(session: model.session, model: model, style: preferences.inkStyle, tool: tool)
         .frame(minWidth: 300, idealWidth: 560, maxWidth: .infinity, maxHeight: .infinity)
       outputPane
         .frame(minWidth: 280, idealWidth: 330, maxHeight: .infinity)
     }
     .toolbar {
-      Picker("Drawing tool", selection: $isErasing) {
-        Label("Pen", systemImage: "pencil.tip").tag(false)
-        Label("Eraser", systemImage: "eraser").tag(true)
+      Picker("Drawing tool", selection: $tool) {
+        Label("Pen", systemImage: "pencil.tip").tag(ScratchpadTool.pen)
+        Label("Eraser", systemImage: "eraser").tag(ScratchpadTool.eraser)
+        Label("Review Ink", systemImage: "viewfinder").tag(ScratchpadTool.review)
       }
       .pickerStyle(.segmented)
-      .help("Choose the pen or stroke eraser")
       Button("Undo", systemImage: "arrow.uturn.backward", action: model.undo)
         .keyboardShortcut("z", modifiers: .command)
         .disabled(!model.canUndo)
       Button("Clear", systemImage: "trash", action: model.clear)
         .disabled(model.session.strokes.isEmpty)
+    }
+    .sheet(item: Binding(get: { model.inkReview }, set: { if $0 == nil { model.dismissInkReview() } })) { review in
+      ScratchpadInkReviewSheet(model: model, reviewID: review.id) {
+        if format.isDiagram { format = .richText }
+        model.resolveInkReview(asImage: true)
+      }
     }
     .onChange(of: formats, initial: true) { previous, current in
       if !current.contains(format) { format = .plainText }
@@ -69,10 +75,24 @@ struct ScratchpadView: View {
       Divider()
       if format == .richText, data != nil {
         ScrollView {
-          Text(AttributedString(model.document.richText()))
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
+          VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(model.document.blocks.enumerated()), id: \.offset) { _, block in
+              switch block {
+              case .line(let line):
+                Text(AttributedString(line.richText())).textSelection(.enabled)
+              case .attachment(let attachment):
+                if let image = NSImage(data: attachment.png) {
+                  Image(nsImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxHeight: 140)
+                    .accessibilityLabel("Handwriting image")
+                }
+              }
+            }
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(12)
         }
         .accessibilityIdentifier("scratchpad.output")
       } else if let source {
@@ -91,17 +111,22 @@ struct ScratchpadView: View {
           .frame(maxWidth: .infinity, maxHeight: .infinity)
       }
       Divider()
+      if let target = model.needsReview, !model.isUpdating {
+        Button("Review Unreadable Ink", systemImage: "viewfinder") { model.reviewInk(in: target) }
+          .padding([.horizontal, .top], 12)
+      }
       HStack {
         Button("Copy") {
           if format == .richText, let data {
             let pasteboard = NSPasteboard.general
             pasteboard.clearContents()
-            exportMessage = pasteboard.setData(data, forType: .rtf) ? "Copied" : "Copy failed"
+            exportMessage = pasteboard.setData(data, forType: embedsInk ? .rtfd : .rtf) ? "Copied" : "Copy failed"
           } else if let source {
             exportMessage = SystemAccessibilityDeliveryOperations().copy(source) ? "Copied" : "Copy failed"
           }
         }
-        .disabled(data == nil || model.isUpdating)
+        .disabled(data == nil || model.isUpdating || usesImageFiles)
+        .help(usesImageFiles ? "Save to include the referenced ink images." : "Copy the output")
         Button("Save…") {
           if let data { save(data, as: format) }
         }
@@ -125,6 +150,7 @@ struct ScratchpadView: View {
   private var status: String {
     if model.isUpdating { return "Updating on this Mac…" }
     if let message = exportMessage ?? model.message { return message }
+    if tool == .review { return "Drag around the ink to review." }
     if let uml = model.diagrams?.uml { return "UML \(uml.title) detected" }
     if model.diagrams?.flowchart != nil { return "Flowchart detected" }
     return "On-device recognition"
@@ -150,20 +176,32 @@ struct ScratchpadView: View {
       guard text.length > 0 else { return nil }
       return try? text.data(
         from: NSRange(location: 0, length: text.length),
-        documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
+        documentAttributes: [.documentType: embedsInk ? NSAttributedString.DocumentType.rtfd : .rtf])
     case .plainText, .markdownMath, .markdown, .org, .latex:
-      guard !model.text.isEmpty, let textFormat = format.textFormat else { return nil }
+      guard model.document.hasContent, let textFormat = format.textFormat else { return nil }
       return Data(model.document.source(as: textFormat).utf8)
     }
   }
 
+  private var embedsInk: Bool { format == .richText && !model.document.attachments.isEmpty }
+  private var usesImageFiles: Bool { format.textFormat != nil && !model.document.attachments.isEmpty }
+
   private func save(_ data: Data, as format: ScratchpadOutputFormat) {
+    let images = usesImageFiles ? model.document.attachments : []
+    let rich = embedsInk ? model.document.richText() : nil
     let panel = NSSavePanel()
-    panel.allowedContentTypes = [format.contentType]
-    panel.nameFieldStringValue = "WriteIt Scratchpad.\(format.fileExtension)"
+    panel.allowedContentTypes = [embedsInk ? .rtfd : format.contentType]
+    panel.nameFieldStringValue = "WriteIt Scratchpad.\(embedsInk ? "rtfd" : format.fileExtension)"
     guard panel.runModal() == .OK, let url = panel.url else { return }
     do {
-      try InkExportFileStore.write(data, to: url)
+      if let rich {
+        let package = try rich.fileWrapper(
+          from: NSRange(location: 0, length: rich.length),
+          documentAttributes: [.documentType: NSAttributedString.DocumentType.rtfd])
+        try package.write(to: url, options: .atomic, originalContentsURL: nil)
+      } else {
+        try ScratchpadDocument.save(data, to: url, attachments: images)
+      }
       exportMessage = "Saved \(url.lastPathComponent)"
     } catch {
       exportMessage = "Couldn’t save the output."
@@ -171,11 +209,16 @@ struct ScratchpadView: View {
   }
 }
 
+private enum ScratchpadTool {
+  case pen, eraser, review
+}
+
 private struct ScratchpadCanvas: View {
   @ObservedObject var session: CaptureSession
   let model: ScratchpadModel
   let style: InkStyle
-  let isErasing: Bool
+  let tool: ScratchpadTool
+  @GestureState private var selection: CGRect?
 
   var body: some View {
     GeometryReader { viewport in
@@ -187,8 +230,9 @@ private struct ScratchpadCanvas: View {
   }
 
   private var canvas: some View {
-    let erase: (([CGPoint]) -> Void)? = isErasing ? { model.erase($0) } : nil
+    let erase: (([CGPoint]) -> Void)? = tool == .eraser ? { model.erase($0) } : nil
     return InkCanvas(session: session, style: style, inkColor: .primary, resizesInk: false, erase: erase)
+      .allowsHitTesting(tool != .review)
       .overlay(alignment: .topLeading) {
         if session.strokes.isEmpty {
           Text("Write or draw here")
@@ -199,8 +243,34 @@ private struct ScratchpadCanvas: View {
         }
       }
       .frame(width: session.canvasSize.width, height: session.canvasSize.height)
+      .overlay {
+        if tool == .review {
+          Color.clear.contentShape(Rectangle())
+            .overlay(alignment: .topLeading) {
+              if let selection {
+                Rectangle()
+                  .strokeBorder(Color.accentColor, lineWidth: 1)
+                  .background(Color.accentColor.opacity(0.10))
+                  .frame(width: selection.width, height: selection.height)
+                  .offset(x: selection.minX, y: selection.minY)
+              }
+            }
+            .gesture(
+              DragGesture(minimumDistance: 3)
+                .updating($selection) { drag, bounds, _ in bounds = reviewRect(drag) }
+                .onEnded { model.reviewInk(in: reviewRect($0)) }
+            )
+            .accessibilityLabel("Select ink to review")
+        }
+      }
       .background(Color(nsColor: .textBackgroundColor))
       .accessibilityIdentifier("scratchpad.canvas")
+  }
+
+  private func reviewRect(_ drag: DragGesture.Value) -> CGRect {
+    CGRect(
+      x: min(drag.startLocation.x, drag.location.x), y: min(drag.startLocation.y, drag.location.y),
+      width: abs(drag.translation.width), height: abs(drag.translation.height))
   }
 }
 

@@ -5595,6 +5595,54 @@ private struct TestCloudOCRProviderTester: CloudOCRProviderTesting {
 
 @MainActor
 struct ScratchpadTests {
+  @Test("ink review reads only the crop and can keep the crop as an undoable image")
+  func reviewsOnlySelectedInk() async throws {
+    let recognizer = RecordingRecognition()
+    let cloud = RecordingRecognition(identifier: "cloud-test", isLocal: false)
+    let dependencies = TestDependencies(trusted: false, recognition: recognizer)
+    dependencies.recognitionRegistry.additionalRecognizers[cloud.capabilities.identifier] = cloud
+    let scratchpad = ScratchpadModel(recognition: dependencies.makeCaptureCoordinator().recognitionPipeline)
+    func stroke(at x: CGFloat) -> InkStroke {
+      InkStroke(points: [
+        InkPoint(x: x, y: 25, pressure: 0.5, timestamp: 0),
+        InkPoint(x: x + 35, y: 55, pressure: 0.5, timestamp: 1),
+      ])
+    }
+    let selected = stroke(at: 15)
+    scratchpad.session.strokes = [selected, stroke(at: 220)]
+    scratchpad.reviewInk(in: CGRect(x: 10, y: 20, width: 45, height: 42))
+    for _ in 0..<100 where scratchpad.inkReview?.isChecking == true {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(scratchpad.inkReview?.strokes == [selected])
+    #expect(scratchpad.inkReview?.suggestion == "recognized")
+    let requests = await recognizer.requests
+    #expect(requests.count == 1)
+    #expect(requests.first?.allowsCloudOCR == false)
+
+    scratchpad.retryInkReview(.cloud(cloud.capabilities.identifier))
+    scratchpad.retryInkReview(.cloud(cloud.capabilities.identifier), reviewID: UUID())
+    #expect(await cloud.requests.isEmpty)
+    let reviewID = try #require(scratchpad.inkReview?.id)
+    scratchpad.retryInkReview(.cloud(cloud.capabilities.identifier), reviewID: reviewID)
+    for _ in 0..<100 where scratchpad.inkReview?.isChecking == true {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    let cloudRequests = await cloud.requests
+    #expect(cloudRequests.count == 1)
+    #expect(cloudRequests.first?.allowsCloudOCR == true)
+    #expect(cloudRequests.first?.imageData == requests.first?.imageData)
+
+    scratchpad.resolveInkReview(asImage: true)
+    try await waitForPreview(scratchpad)
+    #expect(scratchpad.document.attachments.count == 1)
+    #expect(scratchpad.text == "recognized")
+    #expect(scratchpad.session.strokes.count == 2)
+    scratchpad.undo()
+    try await waitForPreview(scratchpad)
+    #expect(scratchpad.document.attachments.isEmpty)
+  }
+
   @Test("switching to math output reads the ink under the radical bar")
   func recognizesRadicalInMathOutput() async throws {
     let dependencies = TestDependencies(trusted: false, recognition: SuccessfulRecognition(text: "4"))
@@ -5951,19 +5999,22 @@ private final class TestRecognitionBackendSelector: RecognitionBackendSelecting 
   let service: any TextRecognizing
   private(set) var requestedIdentifiers: [String] = []
   var unavailableIdentifiers: Set<String> = []
+  var additionalRecognizers: [String: any TextRecognizing] = [:]
 
   init(recognizer: any TextRecognizing) {
     service = recognizer
   }
 
-  var availableBackends: [RecognitionBackendCapabilities] { [service.capabilities] }
+  var availableBackends: [RecognitionBackendCapabilities] {
+    [service.capabilities] + additionalRecognizers.values.map(\.capabilities)
+  }
 
   func recognizer(for identifier: String) throws -> any TextRecognizing {
     requestedIdentifiers.append(identifier)
     guard unavailableIdentifiers.contains(identifier) == false else {
       throw RecognitionError.unavailable("The selected OCR provider is unavailable.")
     }
-    return service
+    return additionalRecognizers[identifier] ?? service
   }
 }
 
@@ -6039,22 +6090,22 @@ private actor SuccessfulRecognition: TextRecognizing {
 }
 
 private actor RecordingRecognition: TextRecognizing {
-  nonisolated let capabilities = RecognitionBackendCapabilities(
-    identifier: "recording-test",
-    displayName: "Recording Test",
-    supportedLanguages: Set(RecognitionLanguage.allCases),
-    isLocal: true,
-    supportsStreaming: false,
-    availability: .available
-  )
+  nonisolated let capabilities: RecognitionBackendCapabilities
   private(set) var requests: [RecognitionRequest] = []
+
+  init(identifier: String = "recording-test", isLocal: Bool = true) {
+    capabilities = RecognitionBackendCapabilities(
+      identifier: identifier, displayName: "Recording Test",
+      supportedLanguages: Set(RecognitionLanguage.allCases), isLocal: isLocal,
+      supportsStreaming: false, availability: .available)
+  }
 
   func recognize(_ request: RecognitionRequest) async throws -> RecognitionResult {
     requests.append(request)
     return RecognitionResult(
       text: "recognized",
       confidence: 1,
-      backendID: "recording-test",
+      backendID: capabilities.identifier,
       languageResolution: .identity(request.language)
     )
   }

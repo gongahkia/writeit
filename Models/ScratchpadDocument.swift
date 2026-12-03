@@ -34,32 +34,75 @@ struct ScratchpadDocument {
       if format == .plainText { return text }
       if format == .markdownMath {
         let math = MathematicalNotationFormatter.markdown(text)
-        if math != text { return math }
+        if math != text {
+          if marks.isEmpty { return math }
+          return "$\(markedTeX(strike: "cancel"))$"
+        }
       }
-      if format == .latex && marks.isEmpty {
-        return MathematicalNotationFormatter.format(text, as: .latex)
+      if format == .latex {
+        return marks.isEmpty ? MathematicalNotationFormatter.format(text, as: .latex) : markedTeX(strike: "sout")
       }
       return runs.map { run in
         var value = run.text
         switch format {
         case .markdown, .markdownMath:
+          if !run.emphasis.isEmpty {
+            value = value.replacingOccurrences(of: "&", with: "&amp;")
+              .replacingOccurrences(of: "<", with: "&lt;")
+              .replacingOccurrences(of: ">", with: "&gt;")
+          }
           if run.emphasis.contains(.underline) { value = "<u>\(value)</u>" }
           if run.emphasis.contains(.strikeThrough) { value = "<del>\(value)</del>" }
         case .org:
           if run.emphasis.contains(.underline) { value = "_\(value)_" }
           if run.emphasis.contains(.strikeThrough) { value = "+\(value)+" }
-        case .latex:
-          value = MathematicalNotationFormatter.format(value, as: .latex)
-          if run.emphasis.contains(.underline) { value = "\\underline{\(value)}" }
-          if run.emphasis.contains(.strikeThrough) { value = "\\sout{\(value)}" }
-        case .plainText: break
+        case .latex, .plainText: break
         }
+        return value
+      }.joined()
+    }
+
+    private func markedTeX(strike: String) -> String {
+      runs.map { run in
+        var value = MathematicalNotationFormatter.format(run.text, as: .latex)
+        if run.emphasis.contains(.underline) { value = "\\underline{\(value)}" }
+        if run.emphasis.contains(.strikeThrough) { value = "\\\(strike){\(value)}" }
         return value
       }.joined()
     }
   }
 
+  struct Attachment {
+    let id: UUID
+    let bounds: CGRect
+    let png: Data
+
+    var filename: String { "writeit-ink-\(id.uuidString.lowercased()).png" }
+
+    fileprivate func link(as format: TextFormat) -> String {
+      switch format {
+      case .plainText: "[Handwriting image: \(filename)]"
+      case .markdown, .markdownMath: "![Handwriting](\(filename))"
+      case .org: "[[file:\(filename)]]"
+      case .latex: "\\includegraphics{\(filename)}"
+      }
+    }
+  }
+
+  enum Block {
+    case line(Line)
+    case attachment(Attachment)
+
+    fileprivate var bounds: CGRect? {
+      switch self {
+      case .line(let line): line.bounds
+      case .attachment(let image): image.bounds
+      }
+    }
+  }
+
   var lines: [Line] = []
+  private(set) var attachments: [Attachment] = []
 
   init(
     text: String = "", recognition: [RecognizedTextLine] = [],
@@ -90,24 +133,75 @@ struct ScratchpadDocument {
     }
   }
 
-  var hasEmphasis: Bool { lines.contains { !$0.marks.isEmpty } }
+  var hasContent: Bool { !lines.isEmpty || !attachments.isEmpty }
+
+  var blocks: [Block] {
+    var result = lines.map(Block.line)
+    for image in attachments {
+      let index = result.firstIndex {
+        guard let bounds = $0.bounds else { return false }
+        return bounds.midY > image.bounds.midY
+      } ?? result.endIndex
+      result.insert(.attachment(image), at: index)
+    }
+    return result
+  }
+
+  mutating func insert(_ line: Line) {
+    let index = lines.firstIndex {
+      guard let current = $0.bounds, let incoming = line.bounds else { return false }
+      return current.midY > incoming.midY || (current.midY == incoming.midY && current.minX > incoming.minX)
+    } ?? lines.endIndex
+    lines.insert(line, at: index)
+  }
+
+  mutating func insert(_ image: Attachment) {
+    attachments.append(image)
+    attachments.sort { ($0.bounds.midY, $0.bounds.minX) < ($1.bounds.midY, $1.bounds.minX) }
+  }
 
   func source(as format: TextFormat) -> String {
-    lines.map { $0.source(as: format) }.joined(separator: "\n")
+    blocks.map { block in
+      switch block {
+      case .line(let line): line.source(as: format)
+      case .attachment(let image): "\n\(image.link(as: format))\n"
+      }
+    }.joined(separator: "\n")
   }
 
   func richText() -> NSAttributedString {
     let document = NSMutableAttributedString()
-    for (index, line) in lines.enumerated() {
+    for (index, block) in blocks.enumerated() {
       if index > 0 { document.append(NSAttributedString(string: "\n")) }
-      for run in line.runs {
-        var attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13)]
-        if run.emphasis.contains(.underline) { attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue }
-        if run.emphasis.contains(.strikeThrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-        document.append(NSAttributedString(string: run.text, attributes: attributes))
+      switch block {
+      case .line(let line): document.append(line.richText())
+      case .attachment(let image):
+        let file = FileWrapper(regularFileWithContents: image.png)
+        file.preferredFilename = image.filename
+        let attachment = NSTextAttachment(fileWrapper: file)
+        document.append(NSAttributedString(attachment: attachment))
       }
     }
     return document
+  }
+
+  static func save(_ data: Data, to url: URL, attachments: [Attachment]) throws {
+    var created: [URL] = []
+    do {
+      for image in attachments {
+        let target = url.deletingLastPathComponent().appendingPathComponent(image.filename)
+        if FileManager.default.fileExists(atPath: target.path) {
+          guard (try? Data(contentsOf: target)) == image.png else { throw InkExportError.unwritableFile }
+        } else {
+          try image.png.write(to: target, options: .withoutOverwriting)
+          created.append(target)
+        }
+      }
+      try InkExportFileStore.write(data, to: url)
+    } catch {
+      for asset in created { try? FileManager.default.removeItem(at: asset) }
+      throw error
+    }
   }
 
   private static func emphasizes(_ text: CGRect, with mark: CGRect, as emphasis: Line.Emphasis) -> Bool {
@@ -119,6 +213,19 @@ struct ScratchpadDocument {
     case .underline: return (0.86...1.45).contains(relativeY)
     case .strikeThrough: return mark.width >= text.height * 0.9 && (0.28...0.67).contains(relativeY)
     }
+  }
+}
+
+extension ScratchpadDocument.Line {
+  func richText() -> NSAttributedString {
+    let document = NSMutableAttributedString()
+    for run in runs {
+      var attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13)]
+      if run.emphasis.contains(.underline) { attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+      if run.emphasis.contains(.strikeThrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+      document.append(NSAttributedString(string: run.text, attributes: attributes))
+    }
+    return document
   }
 }
 

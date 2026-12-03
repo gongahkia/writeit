@@ -47,7 +47,8 @@ struct CaptureRecognitionPipeline {
   let profileOverrideResolver: AppProfileOverrideResolver
 
   func prepare(
-    _ session: CaptureSession, imageData: Data, purpose: Purpose, recognizesMath: Bool = false
+    _ session: CaptureSession, imageData: Data, purpose: Purpose, recognizesMath: Bool = false,
+    strokes: [InkStroke]? = nil
   ) throws -> Job {
     let bundleID = session.foregroundBundleIdentifier
     let localPreview = purpose == .livePreview
@@ -74,13 +75,14 @@ struct CaptureRecognitionPipeline {
     let recognizer = try recognitionRegistry.recognizer(for: backendID)
     let allowsDiagramTranslation = !localPreview && preferences.aiDiagramFallbackEnabled
       && profileOverrideResolver.allowsAIDiagramTranslation(for: bundleID, globalConsent: preferences.aiDiagramConsent)
+    let ink = strokes ?? session.strokes
     return Job(
       request: request,
-      strokes: session.strokes,
+      strokes: ink,
       canvasSize: session.canvasSize,
       recognizer: recognizer,
       mathParts: recognizesMath && recognizer.capabilities.isLocal
-        ? InlineMathInk.pieces(in: session.strokes) ?? []
+        ? InlineMathInk.pieces(in: ink) ?? []
         : [],
       inkStyle: preferences.inkStyle,
       literalRules: preferences.literalReplacementRules,

@@ -87,6 +87,15 @@ actor RecognitionService: TextRecognizing {
     return vision
   }
 
+  func recognizeWithLocalModel(_ request: RecognitionRequest) async throws -> RecognitionResult {
+    try Task.checkCancellation()
+    guard let result = try await enhanced.recognize(imageData: request.imageData) else {
+      throw RecognitionError.unavailable("Install and qualify the TrOCR handwriting model to use this retry.")
+    }
+    try Task.checkCancellation()
+    return result
+  }
+
   func recognizeWithVision(_ request: RecognitionRequest) throws -> RecognitionResult {
     try Task.checkCancellation()
     guard let preprocessed = HandwritingImagePreprocessor.process(request.imageData) else {
