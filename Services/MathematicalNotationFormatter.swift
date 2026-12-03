@@ -11,6 +11,18 @@ enum MathematicalNotationFormatter {
     }
   }
 
+  static func markdown(_ input: String) -> String {
+    input.split(separator: "\n", omittingEmptySubsequences: false).map { line in
+      let source = String(line)
+      guard isMathematical(source) else { return source }
+      let expression = tex(from: source)
+      let unescapedWords = expression.replacingOccurrences(
+        of: #"\\[a-zA-Z]+"#, with: "", options: .regularExpression)
+      guard unescapedWords.range(of: #"\p{L}{2,}"#, options: .regularExpression) == nil else { return source }
+      return "$\(expression)$"
+    }.joined(separator: "\n")
+  }
+
   private static func isMathematical(_ input: String) -> Bool {
     input.range(
       of: #"\b(?:plus|minus|times|multiplied by|divided by|over|equals|equal to|squared|cubed|square root|to the power of|less than|greater than|alpha|beta|gamma|theta|pi)\b|[0-9=+*/^×÷√−·±≤≥≠²³-]"#,

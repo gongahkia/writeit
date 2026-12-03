@@ -27,17 +27,20 @@ struct RecognitionRequest: Sendable {
   let language: RecognitionLanguage
   let allowsCloudOCR: Bool
   let customWords: CustomWordList
+  let preservesLineBreaks: Bool
 
   init(
     imageData: Data,
     language: RecognitionLanguage,
     allowsCloudOCR: Bool = false,
-    customWords: CustomWordList = CustomWordList(words: [])
+    customWords: CustomWordList = CustomWordList(words: []),
+    preservesLineBreaks: Bool = false
   ) {
     self.imageData = imageData
     self.language = language
     self.allowsCloudOCR = allowsCloudOCR
     self.customWords = customWords
+    self.preservesLineBreaks = preservesLineBreaks
   }
 }
 

@@ -90,7 +90,8 @@ actor RecognitionService: TextRecognizing {
       preprocessed.image,
       languageIdentifier: languageIdentifier,
       languageResolution: languageResolution,
-      customWords: request.customWords.words
+      customWords: request.customWords.words,
+      preservesLineBreaks: request.preservesLineBreaks
     )
   }
 
@@ -98,7 +99,8 @@ actor RecognitionService: TextRecognizing {
     _ image: CGImage,
     languageIdentifier: String,
     languageResolution: RecognitionLanguageResolution,
-    customWords: [String]
+    customWords: [String],
+    preservesLineBreaks: Bool
   ) throws
     -> RecognitionResult
   {
@@ -119,8 +121,9 @@ actor RecognitionService: TextRecognizing {
       throw RecognitionError.failed("Apple Vision could not analyze this capture.")
     }
     guard !candidates.isEmpty else { throw RecognitionError.noText }
+    let lines = candidates.map { TextSanitizer.normalize($0.text) }.filter { !$0.isEmpty }
     return RecognitionResult(
-      text: TextSanitizer.normalize(candidates.map(\.text).joined(separator: " ")),
+      text: lines.joined(separator: preservesLineBreaks ? "\n" : " "),
       confidence: candidates.map(\.confidence).reduce(0, +) / Float(candidates.count),
       backendID: "apple-vision",
       languageResolution: languageResolution

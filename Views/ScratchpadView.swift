@@ -133,7 +133,10 @@ struct ScratchpadView: View {
     case .uml(let output):
       guard let diagram = model.diagrams?.uml else { return nil }
       return try? UMLDiagramExportCodec.encode(diagram, format: output)
-    case .plainText, .markdown, .org, .latex, .mathJax:
+    case .markdownMath:
+      guard !model.text.isEmpty else { return nil }
+      return Data(MathematicalNotationFormatter.markdown(model.text).utf8)
+    case .plainText, .markdown, .org, .latex:
       guard !model.text.isEmpty else { return nil }
       let text = MathematicalNotationFormatter.format(model.text, as: format.mathFormat)
       return Data(text.utf8)
@@ -188,11 +191,11 @@ private struct ScratchpadCanvas: View {
 }
 
 private enum ScratchpadOutputFormat: Hashable, Identifiable {
-  case plainText, markdown, org, latex, mathJax
+  case plainText, markdownMath, markdown, org, latex
   case flowchart(DiagramExportFormat)
   case uml(UMLDiagramExportFormat)
 
-  static let textFormats: [Self] = [.plainText, .markdown, .org, .latex, .mathJax]
+  static let textFormats: [Self] = [.plainText, .markdownMath, .markdown, .org, .latex]
   var id: Self { self }
 
   var title: String {
@@ -201,7 +204,7 @@ private enum ScratchpadOutputFormat: Hashable, Identifiable {
     case .markdown: "Markdown"
     case .org: "Org"
     case .latex: "LaTeX"
-    case .mathJax: "MathJax"
+    case .markdownMath: "Markdown + MathJax"
     case .flowchart(let format): format.title
     case .uml(let format): format.title
     }
@@ -210,7 +213,7 @@ private enum ScratchpadOutputFormat: Hashable, Identifiable {
   var fileExtension: String {
     switch self {
     case .plainText: "txt"
-    case .markdown, .mathJax: "md"
+    case .markdown, .markdownMath: "md"
     case .org: "org"
     case .latex: "tex"
     case .flowchart(let format): format.fileExtension
@@ -221,7 +224,7 @@ private enum ScratchpadOutputFormat: Hashable, Identifiable {
   var mathFormat: MathematicalNotationFormat {
     switch self {
     case .latex: .latex
-    case .mathJax: .mathJax
+    case .markdownMath: .mathJax
     default: .plainText
     }
   }

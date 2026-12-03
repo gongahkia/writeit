@@ -60,7 +60,8 @@ struct CaptureRecognitionPipeline {
         for: bundleID, override: \.recognitionLanguage, global: preferences.recognitionLanguage),
       allowsCloudOCR: !localPreview && profileOverrideResolver.allowsCloudOCR(for: bundleID),
       customWords: profileOverrideResolver.value(
-        for: bundleID, override: \.customWords, global: preferences.customWords))
+        for: bundleID, override: \.customWords, global: preferences.customWords),
+      preservesLineBreaks: localPreview)
     let selectedID = profileOverrideResolver.value(
       for: bundleID, override: \.recognitionBackendID, global: preferences.recognitionBackendID)
     let backendID: String

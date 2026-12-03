@@ -38,6 +38,13 @@ struct MathematicalNotationFormatterTests {
     #expect(MathematicalNotationFormatter.format("2x3", as: .latex) == #"2 \times 3"#)
     #expect(MathematicalNotationFormatter.format(expression, as: .plainText) == expression)
   }
+
+  @Test("Markdown math keeps prose and line breaks")
+  func formatsMarkdownMath() {
+    let source = "Try problem 2\n\nx÷2 + √4\nThen check your answer."
+    #expect(MathematicalNotationFormatter.markdown(source) == #"Try problem 2"# + "\n\n" +
+      #"$x \div 2 + \sqrt{4}$"# + "\nThen check your answer.")
+  }
 }
 
 struct HistorySearchTests {
