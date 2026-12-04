@@ -6,6 +6,7 @@ struct ScratchpadInkReviewSheet: View {
   let reviewID: UUID
   let keepImage: () -> Void
   @State private var cloudProvider: RecognitionBackendCapabilities?
+  @State private var transcript = ""
 
   var body: some View {
     if let review = model.inkReview, review.id == reviewID {
@@ -24,25 +25,21 @@ struct ScratchpadInkReviewSheet: View {
           if review.isChecking { ProgressView().controlSize(.small) }
           Text(review.status).font(.callout).foregroundStyle(.secondary)
         }
-        if let suggestion = review.suggestion {
-          ScrollView {
-            Text(suggestion)
-              .textSelection(.enabled)
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .padding(8)
-          }
-          .frame(maxHeight: 90)
-        }
+        TextEditor(text: $transcript)
+          .font(.body)
+          .frame(height: 94)
+          .accessibilityLabel("Transcription")
+          .disabled(review.isChecking)
         HStack {
           Button("Try Local Model") { model.retryInkReview(.localModel, reviewID: reviewID) }
-          Menu("Try Cloud OCR") {
-            ForEach(model.cloudBackends, id: \.identifier) { provider in
-              Button(provider.displayName) { cloudProvider = provider }
+          if !model.cloudBackends.isEmpty {
+            Menu("Try Cloud OCR") {
+              ForEach(model.cloudBackends, id: \.identifier) { provider in
+                Button(provider.displayName) { cloudProvider = provider }
+              }
             }
+            .fixedSize()
           }
-          .fixedSize()
-          .disabled(model.cloudBackends.isEmpty)
-          .help(model.cloudBackends.isEmpty ? "Configure and validate a provider in Models." : "Choose a cloud OCR provider")
           Spacer()
           Button("Keep as Image", action: keepImage)
         }
@@ -51,13 +48,16 @@ struct ScratchpadInkReviewSheet: View {
         HStack {
           Button("Cancel", action: model.dismissInkReview).keyboardShortcut(.cancelAction)
           Spacer()
-          Button("Use Text") { model.resolveInkReview(asImage: false) }
+          Button("Use Text") { model.resolveInkReview(asImage: false, text: transcript) }
             .buttonStyle(.borderedProminent)
-            .disabled(review.isChecking || review.suggestion == nil)
+            .disabled(review.isChecking || transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
       }
       .padding(20)
       .frame(width: 490)
+      .onChange(of: review.suggestion, initial: true) { _, suggestion in
+        if let suggestion { transcript = suggestion }
+      }
       .alert(
         "Send this crop to cloud OCR?",
         isPresented: Binding(get: { cloudProvider != nil }, set: { if !$0 { cloudProvider = nil } }),

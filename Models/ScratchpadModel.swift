@@ -49,6 +49,7 @@ final class ScratchpadModel: ObservableObject {
   private let store: ScratchpadStore?
   private var saveTask: Task<Void, Never>?
   private let recognition: CaptureRecognitionPipeline
+  private let recognizesDiagrams: Bool
   private var updateTask: Task<Void, Never>?
   private var recognizesMath = false
 
@@ -70,10 +71,11 @@ final class ScratchpadModel: ObservableObject {
     return session.strokes.filter { !resolved.contains($0.id) }
   }
 
-  init(recognition: CaptureRecognitionPipeline, store: ScratchpadStore? = nil) {
+  init(recognition: CaptureRecognitionPipeline, store: ScratchpadStore? = nil, recognizesDiagrams: Bool = true) {
     let first = ScratchpadPage()
     self.recognition = recognition
     self.store = store
+    self.recognizesDiagrams = recognizesDiagrams
     pages = [first.id]
     activePageID = first.id
     lastSavedPage = first
@@ -359,15 +361,16 @@ final class ScratchpadModel: ObservableObject {
     }
   }
 
-  func resolveInkReview(asImage: Bool) {
+  func resolveInkReview(asImage: Bool, text: String? = nil) {
     guard let review = inkReview, !review.isChecking,
-      asImage || review.suggestion != nil,
       selection(in: review.selection) == review.strokes
     else { return }
+    let correctedText = (text ?? review.suggestion ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    guard asImage || !correctedText.isEmpty else { return }
     rememberInk()
     let selected = Set(review.strokes.map(\.id))
     resolutions.removeAll { $0.strokeIDs.contains(where: selected.contains) }
-    let content: ScratchpadInkResolution.Content = asImage ? .image(review.png) : .text(review.suggestion ?? "")
+    let content: ScratchpadInkResolution.Content = asImage ? .image(review.png) : .text(correctedText)
     resolutions.append(ScratchpadInkResolution(
       id: review.id, selection: review.selection, bounds: review.bounds,
       strokeIDs: review.strokes.map(\.id), content: content))
@@ -433,9 +436,10 @@ final class ScratchpadModel: ObservableObject {
         session, imageData: imageData, purpose: .livePreview,
         recognizesMath: recognizesMath, strokes: strokes)
       let transcript = try await recognition.transcribe(job)
-      let nextDiagrams = try await recognition.diagrams(job, text: transcript.text, lines: transcript.lines)
+      let nextDiagrams = recognizesDiagrams
+        ? try await recognition.diagrams(job, text: transcript.text, lines: transcript.lines) : nil
       try Task.checkCancellation()
-      finish(transcript: transcript, strokes: strokes, diagrams: nextDiagrams.isEmpty ? nil : nextDiagrams)
+      finish(transcript: transcript, strokes: strokes, diagrams: nextDiagrams?.isEmpty == false ? nextDiagrams : nil)
     } catch is CancellationError {
       if !Task.isCancelled { finishWithError(RecognitionError.failed("Recognition was interrupted.")) }
     } catch {
@@ -456,7 +460,10 @@ final class ScratchpadModel: ObservableObject {
       text: transcript.text, recognition: transcript.lines, strokes: strokes, canvasSize: session.canvasSize)
     for resolution in resolutions {
       switch resolution.content {
-      case .text(let text): result.insert(ScratchpadDocument.Line(text: text, bounds: resolution.bounds))
+      case .text(let text):
+        for line in text.components(separatedBy: "\n") {
+          result.insert(ScratchpadDocument.Line(text: line, bounds: resolution.bounds))
+        }
       case .image(let png): result.insert(.init(id: resolution.id, bounds: resolution.bounds, png: png))
       }
     }

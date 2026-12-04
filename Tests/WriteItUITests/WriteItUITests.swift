@@ -10,15 +10,30 @@ final class WriteItUITests: XCTestCase {
     app = XCUIApplication(bundleIdentifier: "com.gongahkia.writeit")
     app.launchEnvironment["WRITEIT_UI_TESTING"] = "1"
     app.launchEnvironment["WRITEIT_UI_RESET"] = "1"
+  }
+
+  func testScratchpadIsTheOnlyLaunchWindow() throws {
+    app.launch()
+    let scratchpad = app.windows["Scratchpad"]
+    XCTAssertTrue(scratchpad.waitForExistence(timeout: 5))
+    XCTAssertEqual(app.windows.count, 1)
+    XCTAssertTrue(scratchpad.buttons["scratchpad.newPage"].exists)
+    XCTAssertFalse(scratchpad.buttons["Open PDF Review"].exists)
+  }
+
+  private func launchCaptureWorkspace() {
+    app.launchEnvironment["WRITEIT_UI_CAPTURE_WORKSPACE"] = "1"
     app.launch()
   }
 
   func testOnboardingCompletes() throws {
+    launchCaptureWorkspace()
     completeOnboarding()
     XCTAssertTrue(app.staticTexts["Write anywhere"].waitForExistence(timeout: 3))
   }
 
   func testOnboardingResumesAfterInterruption() throws {
+    launchCaptureWorkspace()
     advance(to: "Choose a shortcut")
     advance(to: "Choose delivery")
     app.terminate()
@@ -28,6 +43,7 @@ final class WriteItUITests: XCTestCase {
   }
 
   func testCaptureReviewDeliveryFallbackAndUndo() throws {
+    launchCaptureWorkspace()
     completeOnboarding()
     app.buttons["capture.testReview"].click()
     XCTAssertTrue(app.buttons["capture.insert"].waitForExistence(timeout: 3))
@@ -37,6 +53,7 @@ final class WriteItUITests: XCTestCase {
   }
 
   func testCustomModelInvalidSourceShowsError() throws {
+    launchCaptureWorkspace()
     completeOnboarding()
     app.buttons["capture.openModels"].click()
     app.buttons["models.tab.custom"].click()
@@ -49,6 +66,7 @@ final class WriteItUITests: XCTestCase {
   }
 
   func testProfileOutputOverrideControlIsAvailable() throws {
+    launchCaptureWorkspace()
     completeOnboarding()
     app.buttons["capture.openModels"].click()
     app.buttons["models.tab.cloud"].click()

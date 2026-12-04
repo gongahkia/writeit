@@ -9,9 +9,9 @@ protocol RecognitionBackendSelecting: AnyObject {
 @MainActor
 final class RecognitionBackendRegistry: RecognitionBackendSelecting {
   private let localRecognizer: any TextRecognizing
-  private let cloudProviders: CloudOCRProviderStore
+  private let cloudProviders: CloudOCRProviderStore?
 
-  init(localRecognizer: any TextRecognizing, cloudProviders: CloudOCRProviderStore) {
+  init(localRecognizer: any TextRecognizing, cloudProviders: CloudOCRProviderStore? = nil) {
     self.localRecognizer = localRecognizer
     self.cloudProviders = cloudProviders
   }
@@ -21,9 +21,11 @@ final class RecognitionBackendRegistry: RecognitionBackendSelecting {
     if case .available = localRecognizer.capabilities.availability {
       backends.append(localRecognizer.capabilities)
     }
-    backends.append(contentsOf: CloudOCRProvider.allCases.compactMap { provider in
-      cloudProviders.isSelectable(provider) ? provider.capabilities : nil
-    })
+    if let cloudProviders {
+      backends.append(contentsOf: CloudOCRProvider.allCases.compactMap { provider in
+        cloudProviders.isSelectable(provider) ? provider.capabilities : nil
+      })
+    }
     return backends.sorted { $0.identifier < $1.identifier }
   }
 
@@ -33,7 +35,7 @@ final class RecognitionBackendRegistry: RecognitionBackendSelecting {
     {
       return localRecognizer
     }
-    guard availableBackends.contains(where: { $0.identifier == identifier }) else {
+    guard let cloudProviders, availableBackends.contains(where: { $0.identifier == identifier }) else {
       throw RecognitionError.unavailable("The selected OCR provider is unavailable.")
     }
     return try cloudProviders.recognizer(for: identifier)

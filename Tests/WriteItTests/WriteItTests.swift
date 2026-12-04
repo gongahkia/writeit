@@ -5884,6 +5884,52 @@ struct ScratchpadTests {
     #expect(!scratchpad.isUpdating)
   }
 
+  @Test("the transcription workspace skips diagrams and saves manual text when OCR finds nothing")
+  func savesManualTranscription() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = ScratchpadStore(directory: directory, key: SymmetricKey(size: .bits256))
+    let dependencies = TestDependencies(trusted: false)
+    let pipeline = dependencies.makeCaptureCoordinator().recognitionPipeline
+    let scratchpad = ScratchpadModel(recognition: pipeline, store: store, recognizesDiagrams: false)
+    scratchpad.openNotebook()
+    func stroke(_ points: [(CGFloat, CGFloat)]) -> InkStroke {
+      InkStroke(points: points.map { InkPoint(x: $0.0, y: $0.1, pressure: 0.5, timestamp: 0) })
+    }
+    let ink = [
+      stroke([(20, 20), (120, 20), (120, 70), (20, 70), (20, 20)]),
+      stroke([(220, 20), (320, 20), (320, 70), (220, 70), (220, 20)]),
+      stroke([(120, 45), (170, 45), (220, 45)]),
+    ]
+    scratchpad.session.strokes = ink
+    scratchpad.refresh(immediately: true)
+    try await waitForPreview(scratchpad)
+    #expect(scratchpad.diagrams == nil)
+    #expect(scratchpad.needsReview != nil)
+
+    scratchpad.reviewInk(in: CGRect(x: 10, y: 10, width: 330, height: 80))
+    for _ in 0..<150 where scratchpad.inkReview?.isChecking == true {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(scratchpad.inkReview?.isChecking == false)
+    #expect(scratchpad.inkReview?.suggestion == nil)
+    scratchpad.resolveInkReview(asImage: false, text: "  Expected text\nSecond line  ")
+    try await waitForPreview(scratchpad)
+    scratchpad.flush()
+    #expect(scratchpad.text == "Expected text\nSecond line")
+    #expect(scratchpad.session.strokes == ink)
+
+    let reopened = ScratchpadModel(recognition: pipeline, store: store, recognizesDiagrams: false)
+    reopened.openNotebook()
+    try await waitForPreview(reopened)
+    #expect(reopened.text == scratchpad.text)
+    #expect(reopened.session.strokes == ink)
+    scratchpad.undo()
+    try await waitForPreview(scratchpad)
+    #expect(scratchpad.text.isEmpty)
+    #expect(scratchpad.session.strokes == ink)
+  }
+
   private func waitForPreview(_ scratchpad: ScratchpadModel) async throws {
     for _ in 0..<300 {
       if !scratchpad.isUpdating { return }

@@ -6,6 +6,10 @@ enum UITestConfiguration {
     ProcessInfo.processInfo.environment["WRITEIT_UI_TESTING"] == "1"
   }
 
+  static var usesCaptureWorkspace: Bool {
+    isEnabled && ProcessInfo.processInfo.environment["WRITEIT_UI_CAPTURE_WORKSPACE"] == "1"
+  }
+
   static func defaults(fallback: UserDefaults) -> UserDefaults {
     guard isEnabled, let defaults = UserDefaults(suiteName: "com.gongahkia.writeit.ui-tests") else {
       return fallback
