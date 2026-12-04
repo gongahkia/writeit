@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 enum DiagramExportFormat: String, CaseIterable, Identifiable {
@@ -62,21 +63,24 @@ enum DiagramExportError: LocalizedError, Equatable {
   }
 }
 
-struct FlowchartNode: Equatable {
+struct FlowchartNode: Equatable, Identifiable {
   let id: String
-  let label: String
+  var label: String
   let bounds: CGRect
+  var shape: FlowchartNodeShape = .rectangle
+  var strokeIDs: [UUID] = []
 }
 
 struct FlowchartEdge: Equatable {
   let sourceID: String
   let destinationID: String
+  var label: String?
 }
 
 struct FlowchartDiagram: Equatable {
   static let minimumConfidence = 0.85
 
-  let nodes: [FlowchartNode]
+  var nodes: [FlowchartNode]
   let edges: [FlowchartEdge]
   let confidence: Double
 
@@ -86,97 +90,176 @@ struct FlowchartDiagram: Equatable {
 }
 
 enum FlowchartDiagramAnalyzer {
-  private struct StrokeGeometry {
-    let index: Int
-    let points: [InkPoint]
+  private struct TextRegion {
+    let text: String
     let bounds: CGRect
-    let length: CGFloat
+    var center: CGPoint { CGPoint(x: bounds.midX, y: bounds.midY) }
+  }
 
-    var first: CGPoint? { points.first.map { CGPoint(x: $0.x, y: $0.y) } }
-    var last: CGPoint? { points.last.map { CGPoint(x: $0.x, y: $0.y) } }
+  private struct Connector {
+    let source: FlowchartNode
+    let destination: FlowchartNode
+    let points: [CGPoint]
+
+    func distance(to point: CGPoint) -> CGFloat {
+      let segments = zip(points, points.dropFirst())
+      return segments.map { start, end in
+        FlowchartInk.distance(point, toSegmentFrom: start, to: end)
+      }.min() ?? .infinity
+    }
   }
 
   static func analyze(
-    strokes: [InkStroke],
-    canvasSize: CGSize,
-    recognizedText: String
+    strokes: [InkStroke], canvasSize: CGSize, recognizedText: String, lines: [RecognizedTextLine] = []
   ) -> FlowchartDiagram? {
     guard canvasSize.width > 0, canvasSize.height > 0 else { return nil }
-    let geometries = strokes.enumerated().compactMap { index, stroke -> StrokeGeometry? in
-      guard stroke.points.count > 2 else { return nil }
-      let points = stroke.points
-      let xs = points.map(\.x)
-      let ys = points.map(\.y)
-      guard let minX = xs.min(), let maxX = xs.max(), let minY = ys.min(), let maxY = ys.max() else {
-        return nil
-      }
-      let length = zip(points, points.dropFirst()).reduce(CGFloat.zero) { partial, pair in
-        partial + hypot(pair.1.x - pair.0.x, pair.1.y - pair.0.y)
-      }
-      return StrokeGeometry(
-        index: index,
-        points: points,
-        bounds: CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY),
-        length: length
-      )
+    let traces = strokes.compactMap { stroke -> FlowchartInk.Trace? in
+      guard stroke.points.count >= 2 else { return nil }
+      return FlowchartInk.Trace(stroke.points.map { CGPoint(x: $0.x, y: $0.y) }, strokeIDs: [stroke.id])
     }
-    let nodeGeometries = geometries.filter(isNode)
-      .sorted { lhs, rhs in
-        lhs.bounds.minY == rhs.bounds.minY ? lhs.bounds.minX < rhs.bounds.minX : lhs.bounds.minY < rhs.bounds.minY
-      }
-    guard nodeGeometries.count >= 2 else { return nil }
-    let labels = labels(from: recognizedText, count: nodeGeometries.count)
-    let nodes = nodeGeometries.enumerated().map { index, geometry in
-      FlowchartNode(id: "node-\(index + 1)", label: labels[index], bounds: geometry.bounds)
-    }
-    let nodeIndexes = Set(nodeGeometries.map(\.index))
-    var edges: [FlowchartEdge] = []
-    for geometry in geometries where !nodeIndexes.contains(geometry.index) {
-      guard let start = geometry.first, let end = geometry.last,
-        let source = nearestNode(to: start, nodes: nodes), let destination = nearestNode(to: end, nodes: nodes),
-        source.id != destination.id
-      else { continue }
-      let edge = FlowchartEdge(sourceID: source.id, destinationID: destination.id)
-      if !edges.contains(edge) { edges.append(edge) }
-    }
-    let confidence = min(1, 0.45 + 0.15 * Double(min(nodes.count, 2)) + (edges.isEmpty ? 0 : 0.25))
-    let diagram = FlowchartDiagram(nodes: nodes, edges: edges, confidence: confidence)
-    return diagram.isQualified ? diagram : nil
-  }
-
-  private static func isNode(_ geometry: StrokeGeometry) -> Bool {
-    guard let first = geometry.first, let last = geometry.last,
-      geometry.bounds.width >= 36, geometry.bounds.height >= 24
-    else { return false }
-    let closureTolerance = max(18, min(geometry.bounds.width, geometry.bounds.height) * 0.18)
-    guard hypot(first.x - last.x, first.y - last.y) <= closureTolerance else { return false }
-    let perimeter = 2 * (geometry.bounds.width + geometry.bounds.height)
-    return geometry.length >= perimeter * 0.55 && geometry.length <= perimeter * 2.4
-  }
-
-  private static func labels(from recognizedText: String, count: Int) -> [String] {
-    let parts = recognizedText
+    let outlines = FlowchartInk.outlines(from: traces)
+    guard outlines.count >= 2 else { return nil }
+    let regions = textRegions(lines, canvasSize: canvasSize)
+    let fallback = recognizedText
       .split(whereSeparator: { $0 == "\n" || $0 == "→" })
-      .map { TextSanitizer.normalize(String($0)).trimmingCharacters(in: .whitespacesAndNewlines) }
-      .filter { !$0.isEmpty }
-    return (0..<count).map { index in
-      guard parts.count == count else { return "Step \(index + 1)" }
-      return parts[index]
+      .map { TextSanitizer.normalize(String($0)) }.filter { !$0.isEmpty }
+    let nodes = outlines.enumerated().map { index, outline in
+      let ids = outline.trace.strokeIDs.sorted { $0.uuidString < $1.uuidString }
+      let label = regions.isEmpty && fallback.count == outlines.count ? fallback[index] : "Step \(index + 1)"
+      return FlowchartNode(
+        id: ids.map(\.uuidString).joined(separator: "-"), label: label, bounds: outline.trace.bounds,
+        shape: outline.shape, strokeIDs: ids)
     }
+    let nodeStrokes = Set(nodes.flatMap(\.strokeIDs))
+    let connectorInk = traces.filter { !nodeStrokes.contains($0.strokeIDs[0]) }
+    let heads = connectorInk.compactMap(arrowhead)
+    var connectors: [Connector] = []
+    for trace in connectorInk {
+      guard let connector = connector(for: trace, nodes: nodes, heads: heads),
+        !connectors.contains(where: {
+          $0.source.id == connector.source.id && $0.destination.id == connector.destination.id
+        })
+      else { continue }
+      connectors.append(connector)
+    }
+    guard !connectors.isEmpty else { return nil }
+    return labeledDiagram(nodes: nodes, connectors: connectors, regions: regions)
+  }
+
+  private static func labeledDiagram(
+    nodes: [FlowchartNode], connectors: [Connector], regions: [TextRegion]
+  ) -> FlowchartDiagram {
+    var nodeLabels: [String: [String]] = [:]
+    var edgeLabels: [Int: [String]] = [:]
+    for region in regions {
+      if let node = nodes.filter({ $0.shape.path(in: $0.bounds).contains(region.center) })
+        .min(by: { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height })
+      {
+        nodeLabels[node.id, default: []].append(region.text)
+      } else {
+        let distances: [(index: Int, distance: CGFloat)] = connectors.enumerated().map { index, connector in
+          (index, connector.distance(to: region.center))
+        }
+        let nearest = distances.sorted { $0.distance < $1.distance }
+        if let match = nearest.first, match.1 <= min(28, max(12, region.bounds.height * 1.8)),
+          nearest.count == 1 || nearest[1].1 - match.1 > 4
+        {
+          edgeLabels[match.0, default: []].append(region.text)
+        }
+      }
+    }
+    let nodes = nodes.map { node in
+      var result = node
+      if let label = nodeLabels[node.id] { result.label = label.joined(separator: " ") }
+      return result
+    }
+    let edges = connectors.enumerated().map { index, connector in
+      FlowchartEdge(
+        sourceID: connector.source.id, destinationID: connector.destination.id,
+        label: edgeLabels[index]?.joined(separator: " "))
+    }
+    return FlowchartDiagram(nodes: nodes, edges: edges, confidence: 1)
+  }
+
+  private static func textRegions(_ lines: [RecognizedTextLine], canvasSize: CGSize) -> [TextRegion] {
+    lines.flatMap { line -> [TextRegion] in
+      if !line.words.isEmpty {
+        let characters = Array(line.text)
+        return line.words.compactMap { word in
+          guard word.range.lowerBound >= 0, word.range.upperBound <= characters.count, !word.range.isEmpty else { return nil }
+          return TextRegion(
+            text: String(characters[word.range]),
+            bounds: ScratchpadInkGeometry.canvasRect(word.bounds, canvasSize: canvasSize))
+        }
+      }
+      guard let box = line.bounds else { return [] }
+      return [TextRegion(text: line.text, bounds: ScratchpadInkGeometry.canvasRect(box, canvasSize: canvasSize))]
+    }
+  }
+
+  private struct Arrowhead {
+    let tip: CGPoint
+    let back: CGPoint
+
+    func pointsToward(_ end: CGPoint, from start: CGPoint) -> Bool {
+      guard FlowchartInk.distance(tip, end) <= 12 else { return false }
+      let dot = (tip.x - back.x) * (end.x - start.x) + (tip.y - back.y) * (end.y - start.y)
+      return dot >= FlowchartInk.distance(tip, back) * FlowchartInk.distance(end, start) * 0.7
+    }
+  }
+
+  private static func arrowhead(_ trace: FlowchartInk.Trace) -> Arrowhead? {
+    guard (8...60).contains(trace.length) else { return nil }
+    let points = FlowchartInk.simplified(trace.points, tolerance: 2)
+    guard points.count == 3, FlowchartInk.distance(points[0], points[1]) >= 4,
+      FlowchartInk.distance(points[1], points[2]) >= 4,
+      FlowchartInk.distance(points[0], points[2]) >= 5 else { return nil }
+    let back = CGPoint(x: (points[0].x + points[2].x) / 2, y: (points[0].y + points[2].y) / 2)
+    let tip = points[1]
+    let depth = FlowchartInk.distance(back, tip)
+    guard depth >= 4, depth >= FlowchartInk.distance(points[0], points[2]) * 0.35 else { return nil }
+    return Arrowhead(tip: tip, back: back)
+  }
+
+  private static func connector(
+    for trace: FlowchartInk.Trace, nodes: [FlowchartNode], heads: [Arrowhead]
+  ) -> Connector? {
+    guard !trace.isClosed, trace.length >= 18 else { return nil }
+    var points = FlowchartInk.simplified(trace.points, tolerance: 2.5)
+    let forward = removingArrowWing(points)
+    let backward = forward == nil ? removingArrowWing(Array(points.reversed())) : nil
+    if let shaft = forward ?? backward { points = shaft }
+    guard let start = points.first, let end = points.last, start != end,
+      let source = nearestNode(to: start, nodes: nodes), let destination = nearestNode(to: end, nodes: nodes),
+      source.id != destination.id
+    else { return nil }
+    let startHead = heads.contains { $0.pointsToward(start, from: points[1]) }
+    let endHead = heads.contains { $0.pointsToward(end, from: points[points.count - 2]) }
+    if forward == nil, backward == nil, startHead, !endHead {
+      return Connector(source: destination, destination: source, points: Array(points.reversed()))
+    }
+    return Connector(source: source, destination: destination, points: points)
+  }
+
+  private static func removingArrowWing(_ points: [CGPoint]) -> [CGPoint]? {
+    guard points.count >= 3, let wing = points.last else { return nil }
+    let tip = points[points.count - 2]
+    let previous = points[points.count - 3]
+    let shaft = FlowchartInk.distance(previous, tip)
+    let length = FlowchartInk.distance(wing, tip)
+    let dot = (wing.x - tip.x) * (previous.x - tip.x) + (wing.y - tip.y) * (previous.y - tip.y)
+    guard (4...22).contains(length), shaft >= length * 2.4,
+      (0.32...0.98).contains(dot / (shaft * length)) else { return nil }
+    return Array(points.dropLast())
   }
 
   private static func nearestNode(to point: CGPoint, nodes: [FlowchartNode]) -> FlowchartNode? {
-    nodes
-      .map { node in (node, distance(from: point, to: node.bounds)) }
-      .filter { $0.1 <= 28 }
-      .min { $0.1 < $1.1 }?
-      .0
-  }
-
-  private static func distance(from point: CGPoint, to bounds: CGRect) -> CGFloat {
-    let x = max(bounds.minX, min(point.x, bounds.maxX))
-    let y = max(bounds.minY, min(point.y, bounds.maxY))
-    return hypot(point.x - x, point.y - y)
+    let distances: [(node: FlowchartNode, distance: CGFloat)] = nodes.map { node in
+      let box = node.bounds
+      let nearest = CGPoint(x: max(box.minX, min(point.x, box.maxX)), y: max(box.minY, min(point.y, box.maxY)))
+      return (node, FlowchartInk.distance(point, nearest))
+    }
+    return distances.filter { $0.distance <= 28 }.min { $0.distance < $1.distance }?.node
   }
 }
 
@@ -210,12 +293,13 @@ enum FlowchartDiagramExportCodec {
     var lines = ["flowchart \(direction.mermaidKeyword)"]
     for node in diagram.nodes {
       guard let identifier = identifiers[node.id] else { continue }
-      lines.append("  \(identifier)[\"\(escapeMermaid(node.label))\"]")
+      lines.append("  " + node.shape.mermaid(id: identifier, label: "\"\(escapeMermaid(node.label))\""))
     }
     for edge in diagram.edges {
       guard let source = identifiers[edge.sourceID], let destination = identifiers[edge.destinationID]
       else { continue }
-      lines.append("  \(source) --> \(destination)")
+      let label = edge.label.map { "|\"\(escapeMermaid($0))\"|" } ?? ""
+      lines.append("  \(source) -->\(label) \(destination)")
     }
     return lines.joined(separator: "\n")
   }
@@ -301,8 +385,7 @@ enum FlowchartDiagramExportCodec {
   }
 
   private static func escapeMermaid(_ value: String) -> String {
-    value.replacingOccurrences(of: "\\", with: "\\\\")
-      .replacingOccurrences(of: "\"", with: "\\\"")
+    value.replacingOccurrences(of: "\"", with: "#quot;")
       .replacingOccurrences(of: "\n", with: " ")
   }
 }

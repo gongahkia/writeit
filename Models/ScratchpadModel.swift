@@ -23,6 +23,7 @@ final class ScratchpadModel: ObservableObject {
   private struct Snapshot {
     let strokes: [InkStroke]
     let resolutions: [ScratchpadInkResolution]
+    let flowchartCorrections: [String: FlowchartNodeCorrection]
   }
 
   private var reviewTask: Task<Void, Never>?
@@ -30,6 +31,7 @@ final class ScratchpadModel: ObservableObject {
   @Published private(set) var text = ""
   @Published private(set) var document = ScratchpadDocument()
   @Published private(set) var diagrams: CaptureRecognitionPipeline.Diagrams?
+  @Published private var flowchartCorrections: [String: FlowchartNodeCorrection] = [:]
   @Published private(set) var isUpdating = false
   @Published private(set) var message: String?
   @Published private(set) var inkReview: InkReview?
@@ -51,6 +53,15 @@ final class ScratchpadModel: ObservableObject {
   private var recognizesMath = false
 
   var canUndo: Bool { !undoSnapshots.isEmpty }
+  var flowchart: FlowchartDiagram? {
+    guard var diagram = diagrams?.flowchart else { return nil }
+    for index in diagram.nodes.indices {
+      guard let correction = flowchartCorrections[diagram.nodes[index].id] else { continue }
+      if let shape = correction.shape { diagram.nodes[index].shape = shape }
+      if let label = correction.label { diagram.nodes[index].label = label }
+    }
+    return diagram
+  }
   var cloudBackends: [RecognitionBackendCapabilities] {
     recognition.recognitionRegistry.availableBackends.filter { !$0.isLocal }
   }
@@ -153,6 +164,7 @@ final class ScratchpadModel: ObservableObject {
     session.canvasSize = page.canvasSize
     session.strokes = page.strokes
     resolutions = page.resolutions
+    flowchartCorrections = page.flowchartCorrections ?? [:]
     text = ""
     document = ScratchpadDocument()
     diagrams = nil
@@ -176,7 +188,8 @@ final class ScratchpadModel: ObservableObject {
     saveTask?.cancel()
     saveTask = nil
     let page = ScratchpadPage(
-      id: activePageID, canvasSize: session.canvasSize, strokes: session.strokes, resolutions: resolutions)
+      id: activePageID, canvasSize: session.canvasSize, strokes: session.strokes, resolutions: resolutions,
+      flowchartCorrections: flowchartCorrections.isEmpty ? nil : flowchartCorrections)
     guard let store else {
       temporaryPages[page.id] = page
       return true
@@ -226,6 +239,7 @@ final class ScratchpadModel: ObservableObject {
     guard let snapshot = undoSnapshots.popLast() else { return }
     session.strokes = snapshot.strokes
     resolutions = snapshot.resolutions
+    flowchartCorrections = snapshot.flowchartCorrections
     dismissInkReview()
     refresh()
   }
@@ -249,6 +263,10 @@ final class ScratchpadModel: ObservableObject {
   func refresh(immediately: Bool = false) {
     beginUpdate()
     resolutions.removeAll { selection(in: $0.selection).map(\.id) != $0.strokeIDs }
+    if !flowchartCorrections.isEmpty {
+      let strokeIDs = Set(session.strokes.map(\.id))
+      flowchartCorrections = flowchartCorrections.filter { strokeIDs.isSuperset(of: $0.value.strokeIDs) }
+    }
     scheduleAutosave()
     guard !session.strokes.isEmpty else {
       text = ""
@@ -267,6 +285,19 @@ final class ScratchpadModel: ObservableObject {
         self?.finishWithError(error)
       }
     }
+  }
+
+  func correctFlowchartNode(_ id: String, shape: FlowchartNodeShape?, label: String?) {
+    guard !isUpdating, let detected = diagrams?.flowchart?.nodes.first(where: { $0.id == id }) else { return }
+    let shape = shape == detected.shape ? nil : shape
+    let trimmed = label?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let label = trimmed == detected.label || trimmed?.isEmpty == true ? nil : trimmed
+    let updated = shape == nil && label == nil ? nil : FlowchartNodeCorrection(
+      strokeIDs: detected.strokeIDs, shape: shape, label: label)
+    guard flowchartCorrections[id] != updated else { return }
+    rememberInk()
+    flowchartCorrections[id] = updated
+    scheduleAutosave()
   }
 
   func reviewInk(in rect: CGRect) {
@@ -402,7 +433,7 @@ final class ScratchpadModel: ObservableObject {
         session, imageData: imageData, purpose: .livePreview,
         recognizesMath: recognizesMath, strokes: strokes)
       let transcript = try await recognition.transcribe(job)
-      let nextDiagrams = try await recognition.diagrams(job, text: transcript.text)
+      let nextDiagrams = try await recognition.diagrams(job, text: transcript.text, lines: transcript.lines)
       try Task.checkCancellation()
       finish(transcript: transcript, strokes: strokes, diagrams: nextDiagrams.isEmpty ? nil : nextDiagrams)
     } catch is CancellationError {
@@ -483,7 +514,8 @@ final class ScratchpadModel: ObservableObject {
 
   private func rememberInk() {
     if undoSnapshots.count == 50 { undoSnapshots.removeFirst() }
-    undoSnapshots.append(Snapshot(strokes: session.strokes, resolutions: resolutions))
+    undoSnapshots.append(Snapshot(
+      strokes: session.strokes, resolutions: resolutions, flowchartCorrections: flowchartCorrections))
   }
 
   private static func strokeMask(_ points: [CGPoint], width: CGFloat) -> CGPath? {

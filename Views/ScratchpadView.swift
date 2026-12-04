@@ -10,6 +10,7 @@ struct ScratchpadView: View {
   @State private var tool = ScratchpadTool.pen
   @State private var format = ScratchpadOutputFormat.plainText
   @State private var exportMessage: String?
+  @State private var reviewingFlowchart = false
   @AppStorage("scratchpad.preservesLineBreaks") private var preservesLineBreaks = true
 
   var body: some View {
@@ -56,6 +57,9 @@ struct ScratchpadView: View {
         if format.isDiagram { format = .richText }
         model.resolveInkReview(asImage: true)
       }
+    }
+    .sheet(isPresented: $reviewingFlowchart) {
+      ScratchpadFlowchartReview(model: model)
     }
     .onChange(of: formats, initial: true) { previous, current in
       if !current.contains(format) { format = .plainText }
@@ -127,11 +131,20 @@ struct ScratchpadView: View {
           .labelsHidden()
           .fixedSize()
         }
-        if !format.isDiagram {
-          Toggle("Line breaks", isOn: $preservesLineBreaks)
-            .toggleStyle(.checkbox)
-            .controlSize(.small)
-            .help("Keep the handwritten rows in the preview, copied text, and exports")
+        if !format.isDiagram || model.flowchart != nil {
+          HStack {
+            if !format.isDiagram {
+              Toggle("Line breaks", isOn: $preservesLineBreaks)
+                .toggleStyle(.checkbox)
+                .help("Keep the handwritten rows in the preview, copied text, and exports")
+            }
+            Spacer()
+            if model.flowchart != nil {
+              Button("Review Flowchart…") { reviewingFlowchart = true }
+                .disabled(model.isUpdating)
+            }
+          }
+          .controlSize(.small)
         }
       }
       .padding(12)
@@ -229,7 +242,7 @@ struct ScratchpadView: View {
   private var outputData: Data? {
     switch format {
     case .flowchart(let output):
-      guard let diagram = model.diagrams?.flowchart else { return nil }
+      guard let diagram = model.flowchart else { return nil }
       return try? FlowchartDiagramExportCodec.encode(diagram, format: output, direction: preferences.flowchartDirection)
     case .uml(let output):
       guard let diagram = model.diagrams?.uml else { return nil }

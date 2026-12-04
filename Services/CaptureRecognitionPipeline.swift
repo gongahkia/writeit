@@ -265,11 +265,12 @@ struct CaptureRecognitionPipeline {
     return strings.joined(separator: " ")
   }
 
-  func diagrams(_ job: Job, text: String) async throws -> Diagrams {
+  func diagrams(_ job: Job, text: String, lines: [RecognizedTextLine] = []) async throws -> Diagrams {
     try Task.checkCancellation()
     let uml = UMLDiagramAnalyzer.analyze(strokes: job.strokes, canvasSize: job.canvasSize, recognizedText: text)
     let flowchart = uml == nil
-      ? FlowchartDiagramAnalyzer.analyze(strokes: job.strokes, canvasSize: job.canvasSize, recognizedText: text)
+      ? FlowchartDiagramAnalyzer.analyze(
+        strokes: job.strokes, canvasSize: job.canvasSize, recognizedText: text, lines: lines)
       : nil
     var diagrams = Diagrams(flowchart: flowchart, uml: uml)
     if diagrams.isEmpty, let image = job.diagramImage {

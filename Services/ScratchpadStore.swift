@@ -7,6 +7,13 @@ struct ScratchpadPage: Codable, Equatable, Identifiable {
   var canvasSize = CGSize(width: 400, height: 320)
   var strokes: [InkStroke] = []
   var resolutions: [ScratchpadInkResolution] = []
+  var flowchartCorrections: [String: FlowchartNodeCorrection]?
+}
+
+struct FlowchartNodeCorrection: Codable, Equatable {
+  let strokeIDs: [UUID]
+  var shape: FlowchartNodeShape?
+  var label: String?
 }
 
 struct ScratchpadInkResolution: Codable, Equatable {

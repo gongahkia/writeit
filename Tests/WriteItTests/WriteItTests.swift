@@ -5844,7 +5844,12 @@ struct ScratchpadTests {
   @Test("scratchpad detects diagrams without a transcript and clears their output")
   func recognizesAnUnlabeledDiagram() async throws {
     let dependencies = TestDependencies(trusted: false)
-    let scratchpad = ScratchpadModel(recognition: dependencies.makeCaptureCoordinator().recognitionPipeline)
+    let pipeline = dependencies.makeCaptureCoordinator().recognitionPipeline
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = ScratchpadStore(directory: directory, key: SymmetricKey(size: .bits256))
+    let scratchpad = ScratchpadModel(recognition: pipeline, store: store)
+    scratchpad.openNotebook()
     func stroke(_ positions: [(CGFloat, CGFloat)]) -> InkStroke {
       InkStroke(points: positions.map { x, y in InkPoint(x: x, y: y, pressure: 0.5, timestamp: 0) })
     }
@@ -5859,6 +5864,21 @@ struct ScratchpadTests {
     let flowchart = try #require(scratchpad.diagrams?.flowchart)
     #expect(FlowchartDiagramExportCodec.ascii(flowchart) == "[Step 1] --> [Step 2]")
     #expect(scratchpad.text.isEmpty)
+    let node = try #require(flowchart.nodes.first)
+    let originalStrokes = scratchpad.session.strokes
+    scratchpad.correctFlowchartNode(node.id, shape: .document, label: "Read report")
+    #expect(scratchpad.flowchart?.nodes.first?.shape == .document)
+    #expect(scratchpad.session.strokes == originalStrokes)
+    scratchpad.flush()
+
+    let reopened = ScratchpadModel(recognition: pipeline, store: store)
+    reopened.openNotebook()
+    try await waitForPreview(reopened)
+    #expect(reopened.flowchart?.nodes.first?.label == "Read report")
+    #expect(reopened.flowchart?.nodes.first?.shape == .document)
+    scratchpad.undo()
+    try await waitForPreview(scratchpad)
+    #expect(scratchpad.flowchart == flowchart)
     scratchpad.clear()
     #expect(scratchpad.diagrams == nil)
     #expect(!scratchpad.isUpdating)
